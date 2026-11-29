@@ -597,7 +597,7 @@ if(NOT NO_TESTS)
 		${CMAKE_CURRENT_SOURCE_DIR}/include/rtc
 		${CMAKE_CURRENT_SOURCE_DIR}/src)
 	target_compile_definitions(datachannel-tests PRIVATE RTC_ENABLE_INTERNAL_TESTS)
-	target_link_libraries(datachannel-tests datachannel Threads::Threads plog::plog)
+	target_link_libraries(datachannel-tests PRIVATE datachannel Threads::Threads plog::plog)
 	if(USE_GNUTLS)
 		target_compile_definitions(datachannel-tests PRIVATE USE_GNUTLS=1)
 		target_link_libraries(datachannel-tests PRIVATE GnuTLS::GnuTLS)
