@@ -85,8 +85,9 @@ PeerConnection::~PeerConnection() {
 }
 
 void PeerConnection::close() {
+	PLOG_DEBUG << "PeerConnection close entered this=" << this << " thread=" << std::this_thread::get_id();
 	if (!closing.exchange(true)) {
-		PLOG_VERBOSE << "Closing PeerConnection";
+		PLOG_DEBUG << "PeerConnection close acquired closing state this=" << this;
 		if (auto transport = std::atomic_load(&mSctpTransport))
 			transport->stop();
 		else
@@ -95,13 +96,17 @@ void PeerConnection::close() {
 }
 
 void PeerConnection::remoteClose() {
+	PLOG_DEBUG << "PeerConnection remoteClose entered this=" << this << " thread=" << std::this_thread::get_id();
 	close();
 	if (state.load() != State::Closed) {
+		PLOG_DEBUG << "PeerConnection remoteClose enqueueing channel and track closure this=" << this;
 		// Close data channels and tracks asynchronously
 		mProcessor.enqueue(&PeerConnection::closeDataChannels, shared_from_this());
 		mProcessor.enqueue(&PeerConnection::closeTracks, shared_from_this());
 
+		PLOG_DEBUG << "PeerConnection remoteClose closing transports this=" << this;
 		closeTransports();
+		PLOG_DEBUG << "PeerConnection remoteClose completed this=" << this;
 	}
 }
 
@@ -1032,7 +1037,10 @@ void PeerConnection::populateLocalDescription(Description &description) const {
 	}
 
 	// Set local fingerprint (wait for certificate if necessary)
-	description.setFingerprint(mCertificate.get()->fingerprint());
+	PLOG_DEBUG << "PeerConnection waiting for certificate this=" << this << " thread=" << std::this_thread::get_id();
+	auto certificate = mCertificate.get();
+	PLOG_DEBUG << "PeerConnection certificate ready this=" << this << " thread=" << std::this_thread::get_id();
+	description.setFingerprint(certificate->fingerprint());
 }
 
 void PeerConnection::processLocalDescription(Description description) {
