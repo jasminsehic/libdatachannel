@@ -595,7 +595,7 @@ if(NOT NO_TESTS)
 	target_include_directories(datachannel-tests PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/include/rtc
 		${CMAKE_CURRENT_SOURCE_DIR}/src)
-	target_link_libraries(datachannel-tests datachannel Threads::Threads)
+	target_link_libraries(datachannel-tests datachannel Threads::Threads plog::plog)
 
 	# Benchmark
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
