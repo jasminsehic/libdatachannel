@@ -1285,8 +1285,11 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 
 			auto onState = [&](Transport::State state) {
 				if (state == Transport::State::Connected) {
-					connected.fetch_add(1);
-					connectedCondition.notify_all();
+					{
+						std::lock_guard lock(connectedMutex);
+						connected.fetch_add(1);
+						connectedCondition.notify_all();
+					}
 				}
 			};
 
