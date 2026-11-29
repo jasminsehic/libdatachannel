@@ -736,12 +736,19 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 	}
 
 	ssize_t ret;
+	const auto sendStart = steady_clock::now();
 	if (!message->empty()) {
 		ret = usrsctp_sendv(mSock, message->data(), message->size(), nullptr, 0, &spa, sizeof(spa),
 		                    SCTP_SENDV_SPA, 0);
 	} else {
 		const char zero = 0;
 		ret = usrsctp_sendv(mSock, &zero, 1, nullptr, 0, &spa, sizeof(spa), SCTP_SENDV_SPA, 0);
+	}
+	const auto sendDuration = duration_cast<milliseconds>(steady_clock::now() - sendStart).count();
+	if (sendDuration >= 10) {
+		PLOG_WARNING << "SCTP usrsctp_sendv duration_ms=" << sendDuration
+		             << ", stream=" << message->stream << ", size=" << message->size()
+		             << ", thread=" << std::this_thread::get_id();
 	}
 
 	if (ret < 0) {
@@ -842,14 +849,27 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 		PLOG_WARNING << "SCTP reset output callback started, size=" << len;
 	}
 	try {
-		std::unique_lock lock(mWriteMutex);
+		std::unique_lock lock(mWriteMutex, std::defer_lock);
+		const auto lockStart = steady_clock::now();
+		if (!lock.try_lock()) {
+			lock.lock();
+			const auto wait = duration_cast<milliseconds>(steady_clock::now() - lockStart).count();
+			PLOG_WARNING << "SCTP output callback waited for write mutex=" << wait
+			             << "ms, thread=" << std::this_thread::get_id();
+		}
 		PLOG_VERBOSE << "Handle write, len=" << len;
 
+		const auto outgoingStart = steady_clock::now();
 		if (!outgoing(make_message(data, data + len))) {
 			if (resetOutput) {
 				PLOG_WARNING << "SCTP reset output callback rejected";
 			}
 			return -1;
+		}
+		const auto outgoingDuration = duration_cast<milliseconds>(steady_clock::now() - outgoingStart).count();
+		if (outgoingDuration >= 10) {
+			PLOG_WARNING << "SCTP output callback lower-layer duration_ms=" << outgoingDuration
+			             << ", size=" << len << ", thread=" << std::this_thread::get_id();
 		}
 
 		mWritten = true;
