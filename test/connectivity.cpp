@@ -38,6 +38,7 @@ TestResult test_connectivity_fail_on_wrong_fingerprint() { return test_connectiv
 
 
 TestResult test_threadpool_certificate_starvation() {
+	InitLogger(LogLevel::Warning);
 	Cleanup().wait();
 	SetThreadPoolSize(16);
 	Preload();
