@@ -17,6 +17,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <string>
 
 namespace rtc::impl {
 
@@ -31,6 +32,7 @@ struct ThreadPoolStats {
 RTC_CPP_EXPORT ThreadPoolStats getThreadPoolStats();
 RTC_CPP_EXPORT std::future<void> enqueueThreadPoolTaskForTesting(std::function<void()> task);
 RTC_CPP_EXPORT std::shared_future<std::shared_ptr<Certificate>> makeCertificateForTesting();
+RTC_CPP_EXPORT bool runSctpLowerTransportStarvationTest(std::string &failure);
 
 } // namespace rtc::impl
 
