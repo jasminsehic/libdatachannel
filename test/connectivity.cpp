@@ -38,6 +38,7 @@ TestResult test_sctp_initialization_stress() {
 	constexpr int pairCount = 12;
 	struct StateWait {
 		std::atomic<int> connected = 0;
+		std::atomic<int> opened = 0;
 		std::mutex mutex;
 		std::condition_variable condition;
 	};
@@ -77,8 +78,22 @@ TestResult test_sctp_initialization_stress() {
 		};
 		first->onStateChange(onState);
 		second->onStateChange(onState);
+		second->onDataChannel([](shared_ptr<DataChannel> channel) {
+			channel->onMessage([](variant<binary, string>) {});
+		});
 
-		channels.push_back(first->createDataChannel("sctp-init-stress"));
+		auto channel = first->createDataChannel("sctp-init-stress");
+		std::weak_ptr<DataChannel> weakChannel = channel;
+		channel->onOpen([state, weakChannel] {
+			if (auto channel = weakChannel.lock()) {
+				string payload(16 * 1024, 'x');
+				for (int n = 0; n < 8; ++n)
+					channel->send(payload);
+				++state->opened;
+				state->condition.notify_all();
+			}
+		});
+		channels.push_back(std::move(channel));
 		peers.push_back(first);
 		peers.push_back(second);
 	}
@@ -86,11 +101,11 @@ TestResult test_sctp_initialization_stress() {
 	{
 		std::unique_lock lock(state->mutex);
 		if (!state->condition.wait_for(lock, 30s, [&] {
-			    return state->connected == pairCount * 2;
+			    return state->connected == pairCount * 2 && state->opened == pairCount;
 		    })) {
 			for (auto const& peer : peers)
 				peer->close();
-			return TestResult(false, "Timed out waiting for concurrent SCTP negotiations");
+			return TestResult(false, "Timed out waiting for concurrent SCTP negotiations and data sends");
 		}
 	}
 
