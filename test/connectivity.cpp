@@ -112,7 +112,7 @@ TestResult test_threadpool_certificate_starvation() {
 	const auto queuedAt = std::chrono::steady_clock::now();
 	certificateFuture = rtc::impl::make_certificate();
 	const auto queuedStats = rtc::impl::getThreadPoolStats();
-	if (queuedStats.busyWorkerCount != workerCount || queuedStats.queuedTaskCount == 0 ||
+	if (queuedStats.busyWorkerCount != workerCount || queuedStats.queuedTaskCount != 1 ||
 	    certificateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::timeout) {
 		finish();
 		return TestResult(false, "Certificate task did not remain queued behind occupied workers");
