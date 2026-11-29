@@ -35,11 +35,13 @@ TestResult test_connectivity_fail_on_wrong_fingerprint() { return test_connectiv
 
 TestResult test_sctp_teardown_stress() {
 	InitLogger(LogLevel::Warning);
+	Cleanup().wait();
+	SetThreadPoolSize(16);
 
-	constexpr int pairCount = 8;
+	constexpr int pairCount = 12;
 	constexpr int senderCount = 3;
 	constexpr int messagesPerSender = 8;
-	constexpr int probeCount = 16;
+	constexpr int probeCount = 24;
 	struct StateWait {
 		std::atomic<int> connected = 0;
 		std::atomic<int> opened = 0;
@@ -172,21 +174,21 @@ TestResult test_sctp_teardown_stress() {
 		return TestResult(false, "Initial peer did not produce a local offer");
 	string remoteOffer = string(*localOffer);
 
-	std::atomic<bool> startClosing = false;
+	std::atomic<bool> startRace = false;
 	std::vector<std::thread> closers;
 	for (auto const& channel : channels) {
 		closers.emplace_back([channel, &startClosing] {
-			while (!startClosing.load())
+			while (!startRace.load())
 				std::this_thread::yield();
 			channel->close();
 		});
 	}
-	startClosing = true;
-
 	std::vector<std::thread> destroyers;
 	for (auto& peer : peers) {
 		auto connection = std::move(peer);
-		destroyers.emplace_back([connection = std::move(connection)]() mutable {
+		destroyers.emplace_back([connection = std::move(connection), &startRace]() mutable {
+			while (!startRace.load())
+				std::this_thread::yield();
 			connection.reset();
 		});
 	}
@@ -205,7 +207,9 @@ TestResult test_sctp_teardown_stress() {
 	string offerError;
 	std::vector<std::thread> offerThreads;
 	for (auto const& peer : probes) {
-		offerThreads.emplace_back([peer, &remoteOffer, &offersCompleted, &offerError, &offerErrorMutex] {
+		offerThreads.emplace_back([peer, &remoteOffer, &offersCompleted, &offerError, &offerErrorMutex, &startRace] {
+			while (!startRace.load())
+				std::this_thread::yield();
 			try {
 				peer->setRemoteDescription(remoteOffer);
 			} catch (const std::exception &e) {
@@ -215,6 +219,7 @@ TestResult test_sctp_teardown_stress() {
 			++offersCompleted;
 		});
 	}
+	startRace = true;
 
 	for (auto& thread : closers)
 		thread.join();
