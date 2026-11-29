@@ -838,15 +838,17 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
                                 uint8_t /*set_df*/) noexcept {
 	const bool resetOutput = mResetInProgress.load();
 	const auto outputStart = steady_clock::now();
-	if (resetOutput)
+	if (resetOutput) {
 		PLOG_WARNING << "SCTP reset output callback started, size=" << len;
+	}
 	try {
 		std::unique_lock lock(mWriteMutex);
 		PLOG_VERBOSE << "Handle write, len=" << len;
 
 		if (!outgoing(make_message(data, data + len))) {
-			if (resetOutput)
+			if (resetOutput) {
 				PLOG_WARNING << "SCTP reset output callback rejected";
+			}
 			return -1;
 		}
 
@@ -856,13 +858,15 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 
 	} catch (const std::exception &e) {
 		PLOG_ERROR << "SCTP write: " << e.what();
-		if (resetOutput)
+		if (resetOutput) {
 			PLOG_WARNING << "SCTP reset output callback failed: " << e.what();
+		}
 		return -1;
 	}
-	if (resetOutput)
+	if (resetOutput) {
 		PLOG_WARNING << "SCTP reset output callback finished, duration_ms="
 		             << duration_cast<milliseconds>(steady_clock::now() - outputStart).count();
+	}
 	return 0; // success
 }
 void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
