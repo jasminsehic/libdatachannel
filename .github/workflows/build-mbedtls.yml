@@ -38,6 +38,17 @@ jobs:
         fi
         echo "Certificate starvation baseline reproduced"
 
+    - name: Verify certificate starvation baseline
+      run: |
+        output=$(./build/tests --certificate-starvation-only 2>&1)
+        status=$?
+        printf '%s\\n' "$output"
+        if [ "$status" -ne 1 ] || ! printf '%s' "$output" | grep -q 'Timeout, certificate generation is deadlocked'; then
+          echo "Expected certificate starvation was not reproduced"
+          exit 1
+        fi
+        echo "Certificate starvation baseline reproduced"
+
     - name: test
       run: ./build/tests
 
