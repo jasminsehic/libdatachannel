@@ -9,8 +9,6 @@
 #include "rtc/rtc.hpp"
 #include "test.hpp"
 #include "impl/threadpooldiagnostics.hpp"
-#include "impl/threadpool.hpp"
-#include "impl/certificate.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -57,7 +55,7 @@ TestResult test_threadpool_certificate_starvation() {
 	blockers.reserve(workerCount);
 
 	for (int i = 0; i < workerCount; ++i) {
-		blockers.push_back(rtc::impl::ThreadPool::Instance().enqueue([&, i] {
+		blockers.push_back(rtc::impl::enqueueThreadPoolTaskForTesting([&, i] {
 			startedWorkers.fetch_add(1);
 			gateCondition.notify_all();
 			std::unique_lock lock(gateMutex);
@@ -73,7 +71,7 @@ TestResult test_threadpool_certificate_starvation() {
 		gateCondition.notify_all();
 	};
 
-	rtc::impl::future_certificate_ptr certificateFuture;
+	std::shared_future<std::shared_ptr<rtc::impl::Certificate>> certificateFuture;
 	std::thread certificateWaiter;
 	std::promise<void> waiterStartedPromise;
 	std::promise<void> waiterDonePromise;
@@ -110,7 +108,7 @@ TestResult test_threadpool_certificate_starvation() {
 	}
 
 	const auto queuedAt = std::chrono::steady_clock::now();
-	certificateFuture = rtc::impl::make_certificate();
+	certificateFuture = rtc::impl::makeCertificateForTesting();
 	const auto queuedStats = rtc::impl::getThreadPoolStats();
 	if (queuedStats.busyWorkerCount != workerCount || queuedStats.queuedTaskCount != 1 ||
 	    certificateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::timeout) {
