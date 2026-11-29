@@ -11,9 +11,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <mutex>
+#include <vector>
 
 #define CUSTOM_MAX_MESSAGE_SIZE 1048576
 
@@ -27,6 +30,69 @@ TestResult test_connectivity(bool);
 TestResult test_connectivity() { return test_connectivity(false); }
 
 TestResult test_connectivity_fail_on_wrong_fingerprint() { return test_connectivity(true); }
+
+
+TestResult test_sctp_initialization_stress() {
+	InitLogger(LogLevel::Warning);
+
+	constexpr int pairCount = 12;
+	std::vector<std::shared_ptr<PeerConnection>> peers;
+	std::atomic<int> connected = 0;
+	std::mutex mutex;
+	std::condition_variable condition;
+
+	for (int i = 0; i < pairCount; ++i) {
+		Configuration config;
+		auto first = std::make_shared<PeerConnection>(config);
+		auto second = std::make_shared<PeerConnection>(config);
+		std::weak_ptr<PeerConnection> weakFirst = first;
+		std::weak_ptr<PeerConnection> weakSecond = second;
+
+		first->onLocalDescription([weakSecond](Description description) {
+			if (auto peer = weakSecond.lock())
+				peer->setRemoteDescription(string(description));
+		});
+		second->onLocalDescription([weakFirst](Description description) {
+			if (auto peer = weakFirst.lock())
+				peer->setRemoteDescription(string(description));
+		});
+		first->onLocalCandidate([weakSecond](Candidate candidate) {
+			if (auto peer = weakSecond.lock())
+				peer->addRemoteCandidate(string(candidate));
+		});
+		second->onLocalCandidate([weakFirst](Candidate candidate) {
+			if (auto peer = weakFirst.lock())
+				peer->addRemoteCandidate(string(candidate));
+		});
+
+		auto onState = [&](PeerConnection::State state) {
+			if (state == PeerConnection::State::Connected) {
+				++connected;
+				condition.notify_all();
+			}
+		};
+		first->onStateChange(onState);
+		second->onStateChange(onState);
+
+		first->createDataChannel("sctp-init-stress");
+		peers.push_back(first);
+		peers.push_back(second);
+	}
+
+	{
+		std::unique_lock lock(mutex);
+		if (!condition.wait_for(lock, 30s, [&] { return connected == pairCount * 2; })) {
+			for (auto const& peer : peers)
+				peer->close();
+			return TestResult(false, "Timed out waiting for concurrent SCTP negotiations");
+		}
+	}
+
+	for (auto const& peer : peers)
+		peer->close();
+
+	return TestResult(true);
+}
 
 TestResult test_connectivity(bool signal_wrong_fingerprint) {
 	InitLogger(LogLevel::Debug);
