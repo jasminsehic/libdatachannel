@@ -14,8 +14,13 @@
 #include "rtc/common.hpp"
 
 #include <cstddef>
+#include <functional>
+#include <future>
+#include <memory>
 
 namespace rtc::impl {
+
+class Certificate;
 
 struct ThreadPoolStats {
 	int workerCount;
@@ -24,6 +29,8 @@ struct ThreadPoolStats {
 };
 
 RTC_CPP_EXPORT ThreadPoolStats getThreadPoolStats();
+RTC_CPP_EXPORT std::future<void> enqueueThreadPoolTaskForTesting(std::function<void()> task);
+RTC_CPP_EXPORT std::shared_future<std::shared_ptr<Certificate>> makeCertificateForTesting();
 
 } // namespace rtc::impl
 
