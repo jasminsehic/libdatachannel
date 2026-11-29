@@ -19,6 +19,15 @@
 #include <tuple>
 #include <utility>
 
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <thread>
+#include <typeinfo>
+#endif
+
 namespace rtc {
 
 // overloaded helper
@@ -74,14 +83,84 @@ public:
 	}
 
 	synchronized_callback &operator=(std::function<void(Args...)> func) {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		const auto waitStart = std::chrono::steady_clock::now();
+		std::unique_lock<std::recursive_mutex> lock(mutex, std::defer_lock);
+		if (!lock.try_lock()) {
+			const auto owner = mCallbackOwner.load();
+			const auto started = mCallbackStartedNs.load();
+			const auto held = started ? nowNs() - started : 0;
+			std::clog << "Callback mutex contended, operation=set, type="
+			          << typeid(synchronized_callback<Args...>).name()
+			          << ", thread=" << std::this_thread::get_id()
+			          << ", owner=" << owner << ", owner_held_us=" << held / 1000
+			          << std::endl;
+			lock.lock();
+		}
+		const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(
+		    std::chrono::steady_clock::now() - waitStart).count();
+		if (wait >= 1000)
+			std::clog << "Callback mutex wait=" << wait << "us, operation=set, type="
+			          << typeid(synchronized_callback<Args...>).name()
+			          << ", thread=" << std::this_thread::get_id() << std::endl;
+		const auto holdStart = std::chrono::steady_clock::now();
+		set(std::move(func));
+		const auto held = std::chrono::duration_cast<std::chrono::microseconds>(
+		    std::chrono::steady_clock::now() - holdStart).count();
+		if (held >= 1000)
+			std::clog << "Callback mutex held=" << held << "us, operation=set, type="
+			          << typeid(synchronized_callback<Args...>).name()
+			          << ", thread=" << std::this_thread::get_id() << std::endl;
+#else
 		std::lock_guard lock(mutex);
 		set(std::move(func));
+#endif
 		return *this;
 	}
 
 	bool operator()(Args... args) const {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		const auto waitStart = std::chrono::steady_clock::now();
+		std::unique_lock<std::recursive_mutex> lock(mutex, std::defer_lock);
+		if (!lock.try_lock()) {
+			const auto owner = mCallbackOwner.load();
+			const auto started = mCallbackStartedNs.load();
+			const auto held = started ? nowNs() - started : 0;
+			std::clog << "Callback mutex contended, operation=invoke, type="
+			          << typeid(synchronized_callback<Args...>).name()
+			          << ", thread=" << std::this_thread::get_id()
+			          << ", owner=" << owner << ", owner_held_us=" << held / 1000
+			          << std::endl;
+			lock.lock();
+		}
+		const auto wait = std::chrono::duration_cast<std::chrono::microseconds>(
+		    std::chrono::steady_clock::now() - waitStart).count();
+		if (wait >= 1000)
+			std::clog << "Callback mutex wait=" << wait << "us, operation=invoke, type="
+			          << typeid(synchronized_callback<Args...>).name()
+			          << ", thread=" << std::this_thread::get_id() << std::endl;
+		if (mCallbackDepth.fetch_add(1) == 0) {
+			mCallbackOwner.store(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+			mCallbackStartedNs.store(nowNs());
+		}
+		const auto holdStart = std::chrono::steady_clock::now();
+		auto cleanup = scope_guard([&] {
+			const auto held = std::chrono::duration_cast<std::chrono::microseconds>(
+			    std::chrono::steady_clock::now() - holdStart).count();
+			if (held >= 1000)
+				std::clog << "Callback mutex held=" << held << "us, operation=invoke, type="
+				          << typeid(synchronized_callback<Args...>).name()
+				          << ", thread=" << std::this_thread::get_id() << std::endl;
+			if (mCallbackDepth.fetch_sub(1) == 1) {
+				mCallbackOwner.store(0);
+				mCallbackStartedNs.store(0);
+			}
+		});
+		return call(std::move(args)...);
+#else
 		std::lock_guard lock(mutex);
 		return call(std::move(args)...);
+#endif
 	}
 
 	operator bool() const {
@@ -101,6 +180,16 @@ protected:
 
 	std::function<void(Args...)> callback;
 	mutable std::recursive_mutex mutex;
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+private:
+	static std::int64_t nowNs() {
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(
+		           std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	mutable std::atomic<unsigned int> mCallbackDepth{0};
+	mutable std::atomic<std::uint64_t> mCallbackOwner{0};
+	mutable std::atomic<std::int64_t> mCallbackStartedNs{0};
+#endif
 };
 
 // callback with built-in synchronization and replay of the last missed call
