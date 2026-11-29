@@ -648,6 +648,10 @@ future_certificate_ptr make_certificate(CertificateType type) {
 	});
 }
 
+std::shared_future<std::shared_ptr<Certificate>> makeCertificateForTesting() {
+	return make_certificate();
+}
+
 CertificateFingerprint Certificate::fingerprint() const {
 	return CertificateFingerprint{CertificateFingerprint::Algorithm::Sha256, mFingerprint};
 }
