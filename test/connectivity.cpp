@@ -250,7 +250,7 @@ TestResult test_sctp_teardown_stress() {
 	auto const finalStats = rtc::impl::getThreadPoolStats();
 	maxBusyWorkers = std::max(maxBusyWorkers, finalStats.busyWorkerCount);
 	maxQueuedTasks = std::max(maxQueuedTasks, finalStats.queuedTaskCount);
-	PLOG_WARNING << "SCTP stress pool metrics: workers=" << finalStats.workerCount
+	std::clog << "SCTP stress pool metrics: workers=" << finalStats.workerCount
 	             << ", max_busy=" << maxBusyWorkers
 	             << ", max_queued=" << maxQueuedTasks
 	             << ", saturated_ms="
