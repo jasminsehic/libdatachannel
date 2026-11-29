@@ -132,11 +132,14 @@ static const vector<Test> tests = {
 };
 
 int main(int argc, char **argv) {
-	if (argc == 2 && std::string(argv[1]) == "--certificate-starvation-only") {
+	if (argc == 2 && std::string(argv[1]) == "--certificate-starvation-fixed-only") {
 		auto result = test_certificate_small_thread_pool();
-		if (!result.success)
+		if (!result.success) {
 			std::cerr << result.err_reason << std::endl;
-		return result.success ? 0 : 1;
+			return 1;
+		}
+		std::cout << "Certificate starvation fix verified" << std::endl;
+		return 0;
 	}
 
 	rtc::SetThreadPoolSize(4);
