@@ -1266,12 +1266,14 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	std::atomic<bool> testFinished = false;
 	std::mutex watchdogMutex;
 	std::condition_variable watchdogCondition;
+	std::atomic<const char *> phase{"create-associations"};
 	std::thread watchdog([&] {
 		std::unique_lock lock(watchdogMutex);
 		if (!watchdogCondition.wait_for(lock, std::chrono::seconds(90), [&] {
 			    return testFinished.load();
 		    })) {
-			PLOG_ERROR << "SCTP lower-transport starvation test exceeded 90-second watchdog";
+			PLOG_ERROR << "SCTP lower-transport starvation test exceeded 90-second watchdog"
+			          << ", phase=" << phase.load() << ", connected=" << connected.load();
 			std::_Exit(EXIT_FAILURE);
 		}
 	});
@@ -1281,6 +1283,8 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	ThreadPoolStats blockedStats{0, 0, 0};
 
 	auto releaseAndJoin = [&] {
+		phase.store("release-lower-transports-and-join-sends");
+		PLOG_WARNING << "SCTP starvation cleanup: releasing lower transports, sends=" << sends.size();
 		for (auto &pair : pairs) {
 			pair.lowerA->release();
 			pair.lowerB->release();
@@ -1288,6 +1292,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 		for (auto &send : sends)
 			if (send.valid())
 				send.wait();
+		PLOG_WARNING << "SCTP starvation cleanup: send futures joined";
 		for (auto &thread : contenders)
 			if (thread.joinable())
 				thread.join();
@@ -1327,6 +1332,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 		}
 
 		{
+			phase.store("wait-for-associations");
 			std::unique_lock lock(connectedMutex);
 			if (!connectedCondition.wait_for(lock, std::chrono::seconds(20), [&] {
 				    return connected.load() == workerCount * 2;
@@ -1335,9 +1341,11 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 		}
 
 		if (failure.empty()) {
+			phase.store("block-lower-transports");
 			for (auto &pair : pairs)
 				pair.lowerA->block();
 
+			phase.store("enqueue-controlled-sends");
 			for (auto &pair : pairs) {
 				auto transport = pair.a;
 				sends.push_back(enqueueThreadPoolTaskForTesting([transport] {
@@ -1346,6 +1354,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 				}));
 			}
 
+			phase.store("wait-for-lower-send-entry");
 			for (auto &pair : pairs) {
 				if (!pair.lowerA->waitUntilEntered(std::chrono::seconds(10))) {
 					failure = "A controlled SCTP send did not reach the blocked lower transport";
@@ -1360,6 +1369,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 			failure = "Blocked SCTP sends did not occupy all 16 thread-pool workers";
 
 		if (failure.empty()) {
+			phase.store("queue-certificate-task");
 			certificateQueuedAt = std::chrono::steady_clock::now();
 			certificateFuture = makeCertificateForTesting();
 			stats = getThreadPoolStats();
@@ -1369,6 +1379,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 		}
 
 		if (failure.empty()) {
+			phase.store("start-lock-contenders");
 			for (auto &pair : pairs) {
 				auto transport = pair.a;
 				contenders.emplace_back([transport, &contenderStarted, &contenderCompleted] {
@@ -1393,6 +1404,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 		}
 
 		if (failure.empty()) {
+			phase.store("close-sctp-transports");
 			for (auto &pair : pairs)
 				pair.a->close();
 			stats = getThreadPoolStats();
@@ -1407,6 +1419,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 
 	releaseAndJoin();
 
+	phase.store("wait-for-send-futures");
 	for (auto &send : sends) {
 		if (send.valid()) {
 			if (send.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
@@ -1422,6 +1435,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 
 	certificateCompleted = !certificateFuture.valid() ||
 	    certificateFuture.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	phase.store("wait-for-certificate");
 	if (certificateFuture.valid() && certificateCompleted) {
 		try {
 			certificateFuture.get();
@@ -1450,6 +1464,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	          << ", certificate_completed=" << certificateCompleted
 	          << ", certificate_delay_us=" << certificateDelayUs << std::endl;
 
+	phase.store("close-and-clear-pairs");
 	for (auto &pair : pairs) {
 		if (pair.a)
 			pair.a->close();
@@ -1458,6 +1473,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	}
 	pairs.clear();
 	certificateFuture = {};
+	phase.store("final-cleanup");
 	rtc::Cleanup().wait();
 
 	testFinished = true;
