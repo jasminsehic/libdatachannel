@@ -177,7 +177,7 @@ TestResult test_sctp_teardown_stress() {
 	std::atomic<bool> startRace = false;
 	std::vector<std::thread> closers;
 	for (auto const& channel : channels) {
-		closers.emplace_back([channel, &startClosing] {
+		closers.emplace_back([channel, &startRace] {
 			while (!startRace.load())
 				std::this_thread::yield();
 			channel->close();
