@@ -195,24 +195,20 @@ TestResult test_sctp_teardown_stress() {
 	}
 	peers.clear();
 
-	std::vector<std::shared_ptr<PeerConnection>> probes;
-	for (int i = 0; i < probeCount; ++i) {
-		Configuration config;
-		config.bindAddress = "127.0.0.1";
-		auto peer = std::make_shared<PeerConnection>(config);
-		probes.push_back(std::move(peer));
-	}
-
 	std::atomic<int> offersCompleted = 0;
 	std::mutex offerErrorMutex;
 	string offerError;
 	std::vector<std::thread> offerThreads;
-	for (auto const& peer : probes) {
-		offerThreads.emplace_back([peer, &remoteOffer, &offersCompleted, &offerError, &offerErrorMutex, &startRace] {
+	for (int i = 0; i < probeCount; ++i) {
+		offerThreads.emplace_back([&remoteOffer, &offersCompleted, &offerError, &offerErrorMutex, &startRace] {
 			while (!startRace.load())
 				std::this_thread::yield();
 			try {
+				Configuration config;
+				config.bindAddress = "127.0.0.1";
+				auto peer = std::make_shared<PeerConnection>(config);
 				peer->setRemoteDescription(remoteOffer);
+				peer->close();
 			} catch (const std::exception &e) {
 				std::lock_guard lock(offerErrorMutex);
 				offerError = e.what();
@@ -243,11 +239,9 @@ TestResult test_sctp_teardown_stress() {
 	auto const allChannelsClosed = waitFor([&] {
 		return state->closed == pairCount * 2;
 	}, "Timed out waiting for data-channel close callbacks");
-		for (auto& peer : probes)
-		peer->close();
-	probes.clear();
 	channels.clear();
 	remoteChannels.clear();
+
 
 	if (offersCompleted != probeCount)
 		return TestResult(false, "Remote-offer processing did not complete for every probe");
