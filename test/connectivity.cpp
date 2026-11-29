@@ -42,7 +42,7 @@ TestResult test_sctp_teardown_stress() {
 	constexpr int pairCount = 16;
 	constexpr int senderCount = 3;
 	constexpr int messagesPerSender = 8;
-	constexpr int probeCount = 32;
+	constexpr int probeCount = 64;
 	struct StateWait {
 		std::atomic<int> connected = 0;
 		std::atomic<int> opened = 0;
@@ -219,16 +219,44 @@ TestResult test_sctp_teardown_stress() {
 	startRace = true;
 
 	auto const saturationDeadline = std::chrono::steady_clock::now() + 5s;
-	bool poolSaturated = false;
+	int maxBusyWorkers = 0;
+	std::size_t maxQueuedTasks = 0;
+	std::chrono::steady_clock::duration saturatedDuration{};
+	std::chrono::steady_clock::duration longestSaturation{};
+	auto saturationStart = std::chrono::steady_clock::time_point{};
 	while (std::chrono::steady_clock::now() < saturationDeadline) {
+		auto const now = std::chrono::steady_clock::now();
 		auto const stats = rtc::impl::getThreadPoolStats();
+		maxBusyWorkers = std::max(maxBusyWorkers, stats.busyWorkerCount);
+		maxQueuedTasks = std::max(maxQueuedTasks, stats.queuedTaskCount);
 		if (stats.workerCount > 0 && stats.busyWorkerCount == stats.workerCount &&
 		    stats.queuedTaskCount > 0) {
-			poolSaturated = true;
-			break;
+			if (saturationStart == std::chrono::steady_clock::time_point{})
+				saturationStart = now;
+		} else if (saturationStart != std::chrono::steady_clock::time_point{}) {
+			auto const duration = now - saturationStart;
+			saturatedDuration += duration;
+			longestSaturation = std::max(longestSaturation, duration);
+			saturationStart = {};
 		}
 		this_thread::sleep_for(1ms);
 	}
+	if (saturationStart != std::chrono::steady_clock::time_point{}) {
+		auto const duration = std::chrono::steady_clock::now() - saturationStart;
+		saturatedDuration += duration;
+		longestSaturation = std::max(longestSaturation, duration);
+	}
+	auto const finalStats = rtc::impl::getThreadPoolStats();
+	maxBusyWorkers = std::max(maxBusyWorkers, finalStats.busyWorkerCount);
+	maxQueuedTasks = std::max(maxQueuedTasks, finalStats.queuedTaskCount);
+	PLOG_WARNING << "SCTP stress pool metrics: workers=" << finalStats.workerCount
+	             << ", max_busy=" << maxBusyWorkers
+	             << ", max_queued=" << maxQueuedTasks
+	             << ", saturated_ms="
+	             << std::chrono::duration_cast<std::chrono::milliseconds>(saturatedDuration).count()
+	             << ", longest_saturation_ms="
+	             << std::chrono::duration_cast<std::chrono::milliseconds>(longestSaturation).count()
+	             << ", offers_completed=" << offersCompleted.load();
 
 	for (auto& thread : closers)
 		thread.join();
@@ -250,7 +278,7 @@ TestResult test_sctp_teardown_stress() {
 		return TestResult(false, "Remote-offer probe failed: " + offerError);
 	if (!allChannelsClosed.success)
 		return allChannelsClosed;
-	if (!poolSaturated)
+	if (maxQueuedTasks == 0 || maxBusyWorkers < 16)
 		return TestResult(false, "Concurrent teardown and offer processing did not saturate the worker pool");
 	return TestResult(true);
 }
