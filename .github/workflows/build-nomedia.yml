@@ -25,6 +25,7 @@ jobs:
       run: (cd build; make -j2)
 
     - name: test
+      timeout-minutes: 5
       run: ./build/tests
 
   build-nomedia-windows:
@@ -51,6 +52,7 @@ jobs:
         set CL=/MP
         nmake
     - name: test
+      timeout-minutes: 5
       run: |
         cd build
         ./tests

@@ -20,6 +20,7 @@
 
 #include "rtc/peerconnection.hpp"
 
+#include <atomic>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
@@ -155,6 +156,7 @@ private:
 	shared_ptr<DtlsTransport> mDtlsTransport;
 	std::mutex mDtlsTransportInitMutex;
 	std::mutex mSctpTransportInitMutex;
+	std::atomic<unsigned int> mSctpInitActive{0};
 	shared_ptr<SctpTransport> mSctpTransport;
 
 	std::unordered_map<uint16_t, weak_ptr<DataChannel>> mDataChannels; // by stream ID

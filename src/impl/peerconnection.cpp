@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <iomanip>
 #include <set>
 #include <sstream>
@@ -95,6 +96,8 @@ void PeerConnection::close() {
 }
 
 void PeerConnection::remoteClose() {
+	const auto start = std::chrono::steady_clock::now();
+	PLOG_WARNING << "PeerConnection remoteClose started: " << this;
 	close();
 	if (state.load() != State::Closed) {
 		// Close data channels and tracks asynchronously
@@ -103,6 +106,9 @@ void PeerConnection::remoteClose() {
 
 		closeTransports();
 	}
+	PLOG_WARNING << "PeerConnection remoteClose finished: " << this << ", duration_ms="
+	             << std::chrono::duration_cast<std::chrono::milliseconds>(
+	                    std::chrono::steady_clock::now() - start).count();
 }
 
 optional<Description> PeerConnection::localDescription() const {
@@ -134,8 +140,13 @@ size_t PeerConnection::remoteMaxMessageSize() const {
 
 // Helper for PeerConnection::initXTransport methods: start and emplace the transport
 template <typename T>
-shared_ptr<T> emplaceTransport(PeerConnection *pc, shared_ptr<T> *member, shared_ptr<T> transport) {
-	std::atomic_store(member, transport);
+shared_ptr<T> emplaceTransport(PeerConnection *pc, shared_ptr<T> *member, shared_ptr<T> transport,
+                               const char *name = nullptr) {
+	auto previous = std::atomic_exchange(member, transport);
+	if (previous && name) {
+		PLOG_WARNING << "Replacing existing " << name << " transport during initialization";
+	}
+	previous.reset();
 	try {
 		transport->start();
 	} catch (...) {
@@ -241,7 +252,19 @@ shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport() {
 		if (!lower)
 			throw std::logic_error("No underlying ICE transport for DTLS transport");
 
+		const auto certificateWaitStart = std::chrono::steady_clock::now();
+		const bool certificatePending =
+		    mCertificate.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
+		if (certificatePending) {
+			PLOG_WARNING << "Waiting for local certificate before DTLS initialization";
+		}
 		auto certificate = mCertificate.get();
+		if (certificatePending) {
+			PLOG_WARNING << "Local certificate wait completed after "
+			             << std::chrono::duration_cast<std::chrono::milliseconds>(
+			                    std::chrono::steady_clock::now() - certificateWaitStart).count()
+			             << "ms";
+		}
 		auto verifierCallback = weak_bind(&PeerConnection::checkFingerprint, this, _1);
 		auto dtlsStateChangeCallback = [this, weak_this = weak_from_this()](
 		                                   DtlsTransport::State transportState) {
@@ -303,6 +326,15 @@ shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport() {
 }
 
 shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
+	const auto active = ++mSctpInitActive;
+	if (active > 1) {
+		PLOG_WARNING << "Concurrent SCTP initialization entry: pc=" << this
+		             << ", active=" << active << ", thread=" << std::this_thread::get_id();
+	}
+	struct ActiveGuard {
+		std::atomic<unsigned int> &active;
+		~ActiveGuard() { --active; }
+	} activeGuard{mSctpInitActive};
 	try {
 		// The DTLS transport's Connected callback and processRemoteDescription() may both start
 		// the SCTP transport: the second must find the first's rather than replace it, which
@@ -358,7 +390,7 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 				    });
 		    });
 
-		return emplaceTransport(this, &mSctpTransport, std::move(transport));
+		return emplaceTransport(this, &mSctpTransport, std::move(transport), "SCTP");
 
 	} catch (const std::exception &e) {
 		PLOG_ERROR << e.what();
@@ -822,7 +854,12 @@ void PeerConnection::openDataChannels() {
 }
 
 void PeerConnection::closeDataChannels() {
+	const auto start = std::chrono::steady_clock::now();
+	PLOG_WARNING << "PeerConnection closeDataChannels started: " << this;
 	iterateDataChannels([&](shared_ptr<DataChannel> channel) { channel->close(); });
+	PLOG_WARNING << "PeerConnection closeDataChannels finished: " << this << ", duration_ms="
+	             << std::chrono::duration_cast<std::chrono::milliseconds>(
+	                    std::chrono::steady_clock::now() - start).count();
 }
 
 void PeerConnection::remoteCloseDataChannels() {
@@ -1081,7 +1118,19 @@ void PeerConnection::populateLocalDescription(Description &description) const {
 	}
 
 	// Set local fingerprint (wait for certificate if necessary)
+	const auto certificateWaitStart = std::chrono::steady_clock::now();
+	const bool certificatePending =
+	    mCertificate.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
+	if (certificatePending) {
+		PLOG_WARNING << "Waiting for local certificate while populating SDP";
+	}
 	description.setFingerprint(mCertificate.get()->fingerprint());
+	if (certificatePending) {
+		PLOG_WARNING << "Local certificate SDP wait completed after "
+		             << std::chrono::duration_cast<std::chrono::milliseconds>(
+		                    std::chrono::steady_clock::now() - certificateWaitStart).count()
+		             << "ms";
+	}
 }
 
 void PeerConnection::processLocalDescription(Description description) {

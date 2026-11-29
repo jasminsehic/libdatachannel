@@ -11,9 +11,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include <thread>
+#include <mutex>
+#include <vector>
 
 #define CUSTOM_MAX_MESSAGE_SIZE 1048576
 
@@ -27,6 +31,213 @@ TestResult test_connectivity(bool);
 TestResult test_connectivity() { return test_connectivity(false); }
 
 TestResult test_connectivity_fail_on_wrong_fingerprint() { return test_connectivity(true); }
+
+
+TestResult test_sctp_teardown_stress() {
+	InitLogger(LogLevel::Warning);
+
+	constexpr int pairCount = 8;
+	constexpr int senderCount = 3;
+	constexpr int messagesPerSender = 8;
+	constexpr int probeCount = 16;
+	struct StateWait {
+		std::atomic<int> connected = 0;
+		std::atomic<int> opened = 0;
+		std::atomic<int> received = 0;
+		std::atomic<int> closed = 0;
+		std::atomic<bool> sendFailed = false;
+		std::mutex errorMutex;
+		string sendError;
+		std::mutex mutex;
+		std::condition_variable condition;
+	};
+	auto state = std::make_shared<StateWait>();
+	std::vector<std::shared_ptr<PeerConnection>> peers;
+	std::vector<std::shared_ptr<DataChannel>> channels;
+	std::vector<std::shared_ptr<DataChannel>> remoteChannels;
+	std::mutex remoteChannelsMutex;
+
+	for (int i = 0; i < pairCount; ++i) {
+		Configuration config;
+		config.bindAddress = "127.0.0.1";
+		auto first = std::make_shared<PeerConnection>(config);
+		auto second = std::make_shared<PeerConnection>(config);
+		std::weak_ptr<PeerConnection> weakFirst = first;
+		std::weak_ptr<PeerConnection> weakSecond = second;
+
+		first->onLocalDescription([weakSecond](Description description) {
+			if (auto peer = weakSecond.lock())
+				peer->setRemoteDescription(string(description));
+		});
+		second->onLocalDescription([weakFirst](Description description) {
+			if (auto peer = weakFirst.lock())
+				peer->setRemoteDescription(string(description));
+		});
+		first->onLocalCandidate([weakSecond](Candidate candidate) {
+			if (auto peer = weakSecond.lock())
+				peer->addRemoteCandidate(string(candidate));
+		});
+		second->onLocalCandidate([weakFirst](Candidate candidate) {
+			if (auto peer = weakFirst.lock())
+				peer->addRemoteCandidate(string(candidate));
+		});
+
+		auto onState = [state](PeerConnection::State peerState) {
+			if (peerState == PeerConnection::State::Connected) {
+				++state->connected;
+				state->condition.notify_all();
+			}
+		};
+		first->onStateChange(onState);
+		second->onStateChange(onState);
+		second->onDataChannel([state, &remoteChannels, &remoteChannelsMutex](
+		                         shared_ptr<DataChannel> channel) {
+			channel->onMessage([state](variant<binary, string>) {
+				++state->received;
+				state->condition.notify_all();
+			});
+			channel->onClosed([state] {
+				++state->closed;
+				state->condition.notify_all();
+			});
+			std::lock_guard lock(remoteChannelsMutex);
+			remoteChannels.push_back(std::move(channel));
+		});
+
+		auto channel = first->createDataChannel("sctp-init-stress");
+		channel->onOpen([state] {
+			++state->opened;
+			state->condition.notify_all();
+		});
+		channel->onClosed([state] {
+			++state->closed;
+			state->condition.notify_all();
+		});
+		channels.push_back(std::move(channel));
+		peers.push_back(std::move(first));
+		peers.push_back(std::move(second));
+	}
+
+	auto waitFor = [&](auto predicate, const char *failure) {
+		std::unique_lock lock(state->mutex);
+		if (!state->condition.wait_for(lock, 30s, predicate)) {
+			for (auto const& peer : peers)
+				peer->close();
+			return TestResult(false, string(failure) + ": connected=" + to_string(state->connected.load()) +
+				", opened=" + to_string(state->opened.load()) +
+				", received=" + to_string(state->received.load()));
+		}
+		return TestResult(true);
+	};
+
+	auto const negotiated = waitFor([&] {
+		return state->connected == pairCount * 2 && state->opened == pairCount;
+	}, "Timed out during concurrent SCTP negotiation");
+	if (negotiated.success == false)
+		return negotiated;
+
+	std::vector<std::thread> senders;
+	for (auto const& channel : channels) {
+		for (int i = 0; i < senderCount; ++i) {
+			senders.emplace_back([state, channel, messagesPerSender] {
+				string payload(16 * 1024, 'x');
+				try {
+					for (int n = 0; n < messagesPerSender; ++n)
+						channel->send(payload);
+				} catch (const std::exception &e) {
+					state->sendFailed = true;
+					std::lock_guard lock(state->errorMutex);
+					state->sendError = e.what();
+				}
+			});
+		}
+	}
+	for (auto& sender : senders)
+		sender.join();
+
+	if (state->sendFailed) {
+		for (auto const& peer : peers)
+			peer->close();
+		return TestResult(false, "Concurrent SCTP send failed: " + state->sendError);
+	}
+
+	auto const delivered = waitFor([&] {
+		return state->received == pairCount * senderCount * messagesPerSender;
+	}, "Timed out during concurrent SCTP data delivery");
+	if (!delivered.success)
+		return delivered;
+
+	auto const localOffer = peers.front()->localDescription();
+	if (!localOffer)
+		return TestResult(false, "Initial peer did not produce a local offer");
+	string remoteOffer = string(*localOffer);
+
+	std::atomic<bool> startClosing = false;
+	std::vector<std::thread> closers;
+	for (auto const& channel : channels) {
+		closers.emplace_back([channel, &startClosing] {
+			while (!startClosing.load())
+				std::this_thread::yield();
+			channel->close();
+		});
+	}
+	startClosing = true;
+
+	std::vector<std::thread> destroyers;
+	for (auto& peer : peers) {
+		auto connection = std::move(peer);
+		destroyers.emplace_back([connection = std::move(connection)]() mutable {
+			connection.reset();
+		});
+	}
+	peers.clear();
+
+	std::vector<std::shared_ptr<PeerConnection>> probes;
+	for (int i = 0; i < probeCount; ++i) {
+		Configuration config;
+		config.bindAddress = "127.0.0.1";
+		auto peer = std::make_shared<PeerConnection>(config);
+		probes.push_back(std::move(peer));
+	}
+
+	std::atomic<int> offersCompleted = 0;
+	std::mutex offerErrorMutex;
+	string offerError;
+	std::vector<std::thread> offerThreads;
+	for (auto const& peer : probes) {
+		offerThreads.emplace_back([peer, &remoteOffer, &offersCompleted, &offerError, &offerErrorMutex] {
+			try {
+				peer->setRemoteDescription(remoteOffer);
+			} catch (const std::exception &e) {
+				std::lock_guard lock(offerErrorMutex);
+				offerError = e.what();
+			}
+			++offersCompleted;
+		});
+	}
+
+	for (auto& thread : closers)
+		thread.join();
+	for (auto& thread : offerThreads)
+		thread.join();
+	for (auto& thread : destroyers)
+		thread.join();
+
+	const bool allChannelsClosed = state->closed == pairCount * 2;
+	for (auto& peer : probes)
+		peer->close();
+	probes.clear();
+	channels.clear();
+	remoteChannels.clear();
+
+	if (offersCompleted != probeCount)
+		return TestResult(false, "Remote-offer processing did not complete for every probe");
+	if (!offerError.empty())
+		return TestResult(false, "Remote-offer probe failed: " + offerError);
+	if (!allChannelsClosed)
+		return TestResult(false, "Not all data channels closed during peer teardown");
+	return TestResult(true);
+}
 
 TestResult test_connectivity(bool signal_wrong_fingerprint) {
 	InitLogger(LogLevel::Debug);
