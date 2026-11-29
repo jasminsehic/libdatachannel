@@ -9,6 +9,8 @@
 #include "rtc/rtc.hpp"
 #include "test.hpp"
 #include "impl/threadpooldiagnostics.hpp"
+#include "impl/threadpool.hpp"
+#include "impl/certificate.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +35,126 @@ TestResult test_connectivity(bool);
 TestResult test_connectivity() { return test_connectivity(false); }
 
 TestResult test_connectivity_fail_on_wrong_fingerprint() { return test_connectivity(true); }
+
+
+TestResult test_threadpool_certificate_starvation() {
+	Cleanup().wait();
+	SetThreadPoolSize(16);
+	Preload();
+
+	const auto workerCount = rtc::impl::getThreadPoolStats().workerCount;
+	if (workerCount != 16) {
+		Cleanup().wait();
+		return TestResult(false, "Expected 16 thread-pool workers");
+	}
+
+	std::mutex gateMutex;
+	std::condition_variable gateCondition;
+	int releasedWorkers = 0;
+	std::atomic<int> startedWorkers = 0;
+	std::vector<std::future<void>> blockers;
+	blockers.reserve(workerCount);
+
+	for (int i = 0; i < workerCount; ++i) {
+		blockers.push_back(rtc::impl::ThreadPool::Instance().enqueue([&, i] {
+			startedWorkers.fetch_add(1);
+			gateCondition.notify_all();
+			std::unique_lock lock(gateMutex);
+			gateCondition.wait(lock, [&] { return releasedWorkers > i; });
+		}));
+	}
+
+	auto releaseWorkers = [&](int count) {
+		{
+			std::lock_guard lock(gateMutex);
+			releasedWorkers = count;
+		}
+		gateCondition.notify_all();
+	};
+
+	rtc::impl::future_certificate_ptr certificateFuture;
+	std::thread certificateWaiter;
+	std::promise<void> waiterStartedPromise;
+	std::promise<void> waiterDonePromise;
+	auto waiterStarted = waiterStartedPromise.get_future();
+	auto waiterDone = waiterDonePromise.get_future();
+	std::atomic<bool> certificateSucceeded = false;
+	std::chrono::steady_clock::duration requesterWait{};
+
+	auto finish = [&] {
+		releaseWorkers(workerCount);
+		for (auto &blocker : blockers)
+			blocker.wait();
+		if (certificateWaiter.joinable())
+			certificateWaiter.join();
+		certificateFuture = {};
+		Cleanup().wait();
+	};
+
+	{
+		std::unique_lock lock(gateMutex);
+		if (!gateCondition.wait_for(lock, std::chrono::seconds(5), [&] {
+				return startedWorkers.load() == workerCount;
+			})) {
+			lock.unlock();
+			finish();
+			return TestResult(false, "Timed out occupying all thread-pool workers");
+		}
+	}
+
+	const auto saturatedStats = rtc::impl::getThreadPoolStats();
+	if (saturatedStats.busyWorkerCount != workerCount || saturatedStats.queuedTaskCount != 0) {
+		finish();
+		return TestResult(false, "Thread pool was not exclusively occupied by blocker tasks");
+	}
+
+	const auto queuedAt = std::chrono::steady_clock::now();
+	certificateFuture = rtc::impl::make_certificate();
+	const auto queuedStats = rtc::impl::getThreadPoolStats();
+	if (queuedStats.busyWorkerCount != workerCount || queuedStats.queuedTaskCount == 0 ||
+	    certificateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::timeout) {
+		finish();
+		return TestResult(false, "Certificate task did not remain queued behind occupied workers");
+	}
+
+	certificateWaiter = std::thread([&] {
+		waiterStartedPromise.set_value();
+		const auto waitStartedAt = std::chrono::steady_clock::now();
+		try {
+			certificateFuture.get();
+			certificateSucceeded = true;
+		} catch (...) {
+		}
+		requesterWait = std::chrono::steady_clock::now() - waitStartedAt;
+		waiterDonePromise.set_value();
+	});
+
+	if (waiterStarted.wait_for(std::chrono::seconds(2)) != std::future_status::ready ||
+	    waiterDone.wait_for(std::chrono::milliseconds(25)) != std::future_status::timeout) {
+		finish();
+		return TestResult(false, "Certificate requester did not block while all workers were occupied");
+	}
+
+	releaseWorkers(1);
+	const auto certificateReady =
+	    certificateFuture.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	const auto requesterReady =
+	    waiterDone.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+	const auto queueDelay = std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now() - queuedAt).count();
+	finish();
+
+	if (!certificateReady || !requesterReady || !certificateSucceeded)
+		return TestResult(false, "Certificate task did not complete after one worker was released");
+
+	std::clog << "Thread-pool starvation reproduction: workers=" << workerCount
+	          << ", queued_tasks=" << queuedStats.queuedTaskCount
+	          << ", certificate_queue_delay_us=" << queueDelay
+	          << ", requester_wait_us="
+	          << std::chrono::duration_cast<std::chrono::microseconds>(requesterWait).count()
+	          << std::endl;
+	return TestResult(true);
+}
 
 
 TestResult test_sctp_teardown_stress() {
