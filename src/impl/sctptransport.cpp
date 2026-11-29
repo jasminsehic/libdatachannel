@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <condition_variable>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <cstdio>
@@ -1149,50 +1150,88 @@ namespace {
 
 class BlockingSctpLowerTransport final : public Transport {
 public:
+	BlockingSctpLowerTransport() : mDeliveryThread([this] { deliveryLoop(); }) {}
+
+	~BlockingSctpLowerTransport() override {
+		{
+			std::lock_guard lock(mDeliveryMutex);
+			mStopping = true;
+		}
+		mDeliveryCondition.notify_all();
+		if (mDeliveryThread.joinable())
+			mDeliveryThread.join();
+	}
+
 	void setPeer(const std::shared_ptr<BlockingSctpLowerTransport> &peer) { mPeer = peer; }
 
 	void block() {
-		std::lock_guard lock(mMutex);
+		std::lock_guard lock(mGateMutex);
 		mBlocked = true;
 		mEntered = false;
 	}
 
 	bool waitUntilEntered(std::chrono::milliseconds timeout) {
-		std::unique_lock lock(mMutex);
-		return mCondition.wait_for(lock, timeout, [&] { return mEntered; });
+		std::unique_lock lock(mGateMutex);
+		return mGateCondition.wait_for(lock, timeout, [&] { return mEntered; });
 	}
 
 	void release() {
 		{
-			std::lock_guard lock(mMutex);
+			std::lock_guard lock(mGateMutex);
 			mBlocked = false;
 		}
-		mCondition.notify_all();
+		mGateCondition.notify_all();
 	}
 
 	bool send(message_ptr message) override {
 		{
-			std::unique_lock lock(mMutex);
+			std::unique_lock lock(mGateMutex);
 			if (mBlocked) {
 				mEntered = true;
-				mCondition.notify_all();
-				mCondition.wait(lock, [&] { return !mBlocked; });
+				mGateCondition.notify_all();
+				mGateCondition.wait(lock, [&] { return !mBlocked; });
 			}
 		}
 
 		if (auto peer = mPeer.lock())
-			peer->deliver(std::move(message));
+			peer->enqueue(std::move(message));
 		return true;
 	}
 
-	void deliver(message_ptr message) { recv(std::move(message)); }
-
 private:
+	void enqueue(message_ptr message) {
+		{
+			std::lock_guard lock(mDeliveryMutex);
+			mIncoming.push_back(std::move(message));
+		}
+		mDeliveryCondition.notify_one();
+	}
+
+	void deliveryLoop() {
+		for (;;) {
+			message_ptr message;
+			{
+				std::unique_lock lock(mDeliveryMutex);
+				mDeliveryCondition.wait(lock, [&] { return mStopping || !mIncoming.empty(); });
+				if (mStopping && mIncoming.empty())
+					return;
+				message = std::move(mIncoming.front());
+				mIncoming.pop_front();
+			}
+			recv(std::move(message));
+		}
+	}
+
 	std::weak_ptr<BlockingSctpLowerTransport> mPeer;
-	std::mutex mMutex;
-	std::condition_variable mCondition;
+	std::mutex mGateMutex;
+	std::condition_variable mGateCondition;
 	bool mBlocked = false;
 	bool mEntered = false;
+	std::mutex mDeliveryMutex;
+	std::condition_variable mDeliveryCondition;
+	std::deque<message_ptr> mIncoming;
+	bool mStopping = false;
+	std::thread mDeliveryThread;
 };
 
 } // namespace
