@@ -626,10 +626,19 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 
 struct FutureCertificate::State {
 	explicit State(CertificateType type)
-	    : mType(type), mFuture(mPromise.get_future().share()),
+	    : mType(type), mReady(false), mFuture(mPromise.get_future().share()),
 	      mInitToken(Init::Instance().token()) {}
 
+	explicit State(certificate_ptr certificate)
+	    : mType(CertificateType::Default), mReady(true),
+	      mFuture(mPromise.get_future().share()), mInitToken(Init::Instance().token()) {
+		mPromise.set_value(std::move(certificate));
+	}
+
 	void generate() {
+		if (mReady)
+			return;
+
 		std::call_once(mOnce, [this]() {
 			try {
 				mPromise.set_value(
@@ -647,11 +656,15 @@ struct FutureCertificate::State {
 
 private:
 	const CertificateType mType;
+	const bool mReady;
 	std::promise<certificate_ptr> mPromise;
 	std::shared_future<certificate_ptr> mFuture;
 	std::once_flag mOnce;
 	const init_token mInitToken;
 };
+
+FutureCertificate::FutureCertificate(certificate_ptr certificate)
+    : mState(std::make_shared<State>(std::move(certificate))) {}
 
 certificate_ptr FutureCertificate::get() const {
 	if (!mState)
