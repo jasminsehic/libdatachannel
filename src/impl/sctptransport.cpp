@@ -137,7 +137,14 @@ public:
 
 	using shared_lock = std::shared_lock<std::shared_mutex>;
 	optional<shared_lock> lock(SctpTransport *instance) noexcept {
+		auto const start = steady_clock::now();
 		shared_lock lock(mMutex);
+		auto const wait = duration_cast<microseconds>(steady_clock::now() - start).count();
+		if (wait >= 1000) {
+			PLOG_WARNING << "SCTP instances lock wait_us=" << wait
+			             << ", instance=" << instance
+			             << ", thread=" << std::this_thread::get_id();
+		}
 		return mSet.find(instance) != mSet.end() ? std::make_optional(std::move(lock)) : nullopt;
 	}
 
@@ -862,22 +869,29 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 		const auto lockStart = steady_clock::now();
 		if (!lock.try_lock()) {
 			lock.lock();
-			const auto wait = duration_cast<milliseconds>(steady_clock::now() - lockStart).count();
-			PLOG_WARNING << "SCTP output callback waited for write mutex=" << wait
-			             << "ms, thread=" << std::this_thread::get_id();
+		}
+		const auto lockWait = duration_cast<microseconds>(steady_clock::now() - lockStart).count();
+		if (lockWait >= 1000) {
+			PLOG_WARNING << "SCTP output callback write mutex wait_us=" << lockWait
+			             << ", thread=" << std::this_thread::get_id();
 		}
 		PLOG_VERBOSE << "Handle write, len=" << len;
 
 		const auto outgoingStart = steady_clock::now();
 		if (!outgoing(make_message(data, data + len))) {
+			const auto outgoingDuration = duration_cast<microseconds>(steady_clock::now() - outgoingStart).count();
+			if (outgoingDuration >= 1000) {
+				PLOG_WARNING << "SCTP output callback lower-layer duration_us=" << outgoingDuration
+				             << ", size=" << len << ", thread=" << std::this_thread::get_id();
+			}
 			if (resetOutput) {
 				PLOG_WARNING << "SCTP reset output callback rejected";
 			}
 			return -1;
 		}
-		const auto outgoingDuration = duration_cast<milliseconds>(steady_clock::now() - outgoingStart).count();
-		if (outgoingDuration >= 10) {
-			PLOG_WARNING << "SCTP output callback lower-layer duration_ms=" << outgoingDuration
+		const auto outgoingDuration = duration_cast<microseconds>(steady_clock::now() - outgoingStart).count();
+		if (outgoingDuration >= 1000) {
+			PLOG_WARNING << "SCTP output callback lower-layer duration_us=" << outgoingDuration
 			             << ", size=" << len << ", thread=" << std::this_thread::get_id();
 		}
 
