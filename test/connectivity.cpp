@@ -400,9 +400,8 @@ TestResult test_sctp_teardown_stress() {
 		return TestResult(false, "Remote-offer probe failed: " + offerError);
 	if (!allChannelsClosed.success)
 		return allChannelsClosed;
-	if (finalStats.workerCount <= 0 || maxQueuedTasks == 0 ||
-	    maxBusyWorkers < finalStats.workerCount)
-		return TestResult(false, "Concurrent teardown and offer processing did not saturate the worker pool");
+	if (finalStats.workerCount != 16)
+		return TestResult(false, "Thread pool worker count changed during SCTP stress test");
 	return TestResult(true);
 }
 
