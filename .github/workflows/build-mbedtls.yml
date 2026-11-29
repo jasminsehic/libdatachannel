@@ -27,18 +27,18 @@ jobs:
     - name: make
       run: (cd build; make -j2)
 
-    - name: Verify certificate starvation baseline
+    - name: Verify certificate starvation fix
       run: |
         set +e
-        output=$(./build/tests --certificate-starvation-only 2>&1)
+        output=$(./build/tests --certificate-starvation-fixed-only 2>&1)
         status=$?
         set -e
         printf '%s\n' "$output"
-        if [ "$status" -ne 1 ] || ! printf '%s' "$output" | grep -q 'Timeout, certificate generation is deadlocked'; then
-          echo "Expected certificate starvation was not reproduced"
+        if [ "$status" -ne 0 ] || ! printf '%s' "$output" | grep -q 'Certificate starvation fix verified'; then
+          echo "Certificate starvation fix verification failed"
           exit 1
         fi
-        echo "Certificate starvation baseline reproduced"
+        echo "Certificate starvation fix verified"
 
     - name: test
       run: ./build/tests
@@ -64,18 +64,18 @@ jobs:
     - name: make
       run: (cd build; make -j2)
 
-    - name: Verify certificate starvation baseline
+    - name: Verify certificate starvation fix
       run: |
         set +e
-        output=$(./build/tests --certificate-starvation-only 2>&1)
+        output=$(./build/tests --certificate-starvation-fixed-only 2>&1)
         status=$?
         set -e
         printf '%s\n' "$output"
-        if [ "$status" -ne 1 ] || ! printf '%s' "$output" | grep -q 'Timeout, certificate generation is deadlocked'; then
-          echo "Expected certificate starvation was not reproduced"
+        if [ "$status" -ne 0 ] || ! printf '%s' "$output" | grep -q 'Certificate starvation fix verified'; then
+          echo "Certificate starvation fix verification failed"
           exit 1
         fi
-        echo "Certificate starvation baseline reproduced"
+        echo "Certificate starvation fix verified"
 
     - name: test
       run: ./build/tests
@@ -98,18 +98,18 @@ jobs:
     - name: make
       run: (cd build; make -j2)
 
-    - name: Verify certificate starvation baseline
+    - name: Verify certificate starvation fix
       run: |
         set +e
-        output=$(./build/tests --certificate-starvation-only 2>&1)
+        output=$(./build/tests --certificate-starvation-fixed-only 2>&1)
         status=$?
         set -e
         printf '%s\n' "$output"
-        if [ "$status" -ne 1 ] || ! printf '%s' "$output" | grep -q 'Timeout, certificate generation is deadlocked'; then
-          echo "Expected certificate starvation was not reproduced"
+        if [ "$status" -ne 0 ] || ! printf '%s' "$output" | grep -q 'Certificate starvation fix verified'; then
+          echo "Certificate starvation fix verification failed"
           exit 1
         fi
-        echo "Certificate starvation baseline reproduced"
+        echo "Certificate starvation fix verified"
 
     - name: test
       run: ./build/tests
