@@ -16,7 +16,9 @@
 #include "queue.hpp"
 #include "transport.hpp"
 
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -106,6 +108,11 @@ private:
 	std::atomic<int> mPendingFlushCount = 0;
 	std::mutex mRecvMutex;
 	std::recursive_mutex mSendMutex; // buffered amount callback is synchronous
+	std::atomic<std::uint64_t> mSendMutexOwner = 0;
+	std::atomic<unsigned int> mSendMutexDepth = 0;
+	std::atomic<std::int64_t> mSendMutexAcquiredNs = 0;
+	std::atomic<const char *> mSendMutexOperation = nullptr;
+	std::atomic<bool> mResetInProgress = false;
 	Queue<message_ptr> mSendQueue;
 	bool mSendShutdown = false;
 	std::map<uint16_t, size_t> mBufferedAmount;

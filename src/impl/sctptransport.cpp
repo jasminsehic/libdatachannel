@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <shared_mutex>
@@ -52,6 +53,69 @@ using namespace std::chrono_literals;
 using namespace std::chrono;
 
 namespace rtc::impl {
+
+namespace {
+class TimedSendLock {
+public:
+	TimedSendLock(std::recursive_mutex &mutex, const char *operation,
+	              std::atomic<std::uint64_t> &owner, std::atomic<unsigned int> &depth,
+	              std::atomic<std::int64_t> &acquiredNs, std::atomic<const char *> &ownerOperation)
+	    : m_operation(operation), m_waitStart(steady_clock::now()), m_lock(mutex, std::defer_lock),
+	      m_owner(owner), m_depth(depth), m_acquiredNs(acquiredNs), m_ownerOperation(ownerOperation) {
+		if (!m_lock.try_lock()) {
+			auto const ownerId = m_owner.load();
+			auto const ownerOp = m_ownerOperation.load();
+			auto const acquiredNs = m_acquiredNs.load();
+			auto const heldNs = acquiredNs ? nowNs() - acquiredNs : 0;
+			PLOG_WARNING << "SCTP send mutex contended, operation=" << m_operation
+			             << ", thread=" << std::this_thread::get_id()
+			             << ", owner=" << ownerId << ", owner_operation="
+			             << (ownerOp ? ownerOp : "unknown")
+			             << ", owner_held_ms=" << heldNs / 1000000;
+			m_lock.lock();
+		}
+		m_acquired = steady_clock::now();
+		auto const depthBefore = m_depth.fetch_add(1);
+		if (depthBefore == 0) {
+			m_owner.store(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+			m_ownerOperation.store(m_operation);
+			m_acquiredNs.store(nowNs());
+		}
+		auto const wait = duration_cast<milliseconds>(m_acquired - m_waitStart).count();
+		if (wait >= 50) {
+			PLOG_WARNING << "SCTP send mutex wait=" << wait << "ms, operation=" << m_operation
+			             << ", thread=" << std::this_thread::get_id();
+		}
+	}
+
+	~TimedSendLock() {
+		auto const held = duration_cast<milliseconds>(steady_clock::now() - m_acquired).count();
+		if (held >= 100) {
+			PLOG_WARNING << "SCTP send mutex held=" << held << "ms, operation=" << m_operation
+			             << ", thread=" << std::this_thread::get_id();
+		}
+		if (m_depth.fetch_sub(1) == 1) {
+			m_owner.store(0);
+			m_ownerOperation.store(nullptr);
+			m_acquiredNs.store(0);
+		}
+	}
+
+private:
+	static std::int64_t nowNs() {
+		return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+	}
+
+	const char *m_operation;
+	steady_clock::time_point m_waitStart;
+	std::unique_lock<std::recursive_mutex> m_lock;
+	steady_clock::time_point m_acquired;
+	std::atomic<uint64_t> &m_owner;
+	std::atomic<unsigned int> &m_depth;
+	std::atomic<int64_t> &m_acquiredNs;
+	std::atomic<const char *> &m_ownerOperation;
+};
+} // namespace
 
 using utils::to_uint16;
 using utils::to_uint32;
@@ -372,7 +436,7 @@ void SctpTransport::connect() {
 }
 
 bool SctpTransport::send(message_ptr message) {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "send", mSendMutexOwner, mSendMutexDepth, mSendMutexAcquiredNs, mSendMutexOperation);
 	if (state() != State::Connected)
 		return false;
 
@@ -397,7 +461,7 @@ bool SctpTransport::send(message_ptr message) {
 
 bool SctpTransport::flush() {
 	try {
-		std::lock_guard lock(mSendMutex);
+		TimedSendLock lock(mSendMutex, "flush", mSendMutexOwner, mSendMutexDepth, mSendMutexAcquiredNs, mSendMutexOperation);
 		if (state() != State::Connected)
 			return false;
 
@@ -411,7 +475,7 @@ bool SctpTransport::flush() {
 }
 
 void SctpTransport::closeStream(unsigned int stream) {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "closeStream", mSendMutexOwner, mSendMutexDepth, mSendMutexAcquiredNs, mSendMutexOperation);
 
 	// RFC 8831 6.7. Closing a Data Channel
 	// Closing of a data channel MUST be signaled by resetting the corresponding outgoing streams
@@ -540,7 +604,7 @@ void SctpTransport::doRecv() {
 }
 
 void SctpTransport::doFlush() {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "doFlush", mSendMutexOwner, mSendMutexDepth, mSendMutexAcquiredNs, mSendMutexOperation);
 	--mPendingFlushCount;
 	try {
 		trySendQueue();
@@ -736,11 +800,19 @@ void SctpTransport::sendReset(uint16_t streamId) {
 	srs.srs_number_streams = 1;
 	srs.srs_stream_list[0] = streamId;
 
-	if (usrsctp_setsockopt(mSock, IPPROTO_SCTP, SCTP_RESET_STREAMS, &srs, len)) {
-		if (errno == EINVAL) {
+	mResetInProgress = true;
+	scope_guard resetFlag([this] { mResetInProgress = false; });
+	const auto resetStart = steady_clock::now();
+	PLOG_WARNING << "SCTP sendReset started, stream=" << streamId;
+	const int resetResult = usrsctp_setsockopt(mSock, IPPROTO_SCTP, SCTP_RESET_STREAMS, &srs, len);
+	const int resetError = errno;
+	PLOG_WARNING << "SCTP sendReset finished, stream=" << streamId << ", duration_ms="
+	             << duration_cast<milliseconds>(steady_clock::now() - resetStart).count();
+	if (resetResult) {
+		if (resetError == EINVAL) {
 			PLOG_DEBUG << "SCTP stream " << streamId << " already reset";
 		} else {
-			PLOG_WARNING << "SCTP reset stream " << streamId << " failed, errno=" << errno;
+			PLOG_WARNING << "SCTP reset stream " << streamId << " failed, errno=" << resetError;
 		}
 	}
 }
@@ -763,13 +835,20 @@ void SctpTransport::handleUpcall() noexcept {
 }
 
 int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
-                               uint8_t /*set_df*/) noexcept {
+                                uint8_t /*set_df*/) noexcept {
+	const bool resetOutput = mResetInProgress.load();
+	const auto outputStart = steady_clock::now();
+	if (resetOutput)
+		PLOG_WARNING << "SCTP reset output callback started, size=" << len;
 	try {
 		std::unique_lock lock(mWriteMutex);
 		PLOG_VERBOSE << "Handle write, len=" << len;
 
-		if (!outgoing(make_message(data, data + len)))
+		if (!outgoing(make_message(data, data + len))) {
+			if (resetOutput)
+				PLOG_WARNING << "SCTP reset output callback rejected";
 			return -1;
+		}
 
 		mWritten = true;
 		mWrittenOnce = true;
@@ -777,11 +856,15 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 
 	} catch (const std::exception &e) {
 		PLOG_ERROR << "SCTP write: " << e.what();
+		if (resetOutput)
+			PLOG_WARNING << "SCTP reset output callback failed: " << e.what();
 		return -1;
 	}
+	if (resetOutput)
+		PLOG_WARNING << "SCTP reset output callback finished, duration_ms="
+		             << duration_cast<milliseconds>(steady_clock::now() - outputStart).count();
 	return 0; // success
 }
-
 void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 	PLOG_VERBOSE << "Process data, size=" << data.size();
 

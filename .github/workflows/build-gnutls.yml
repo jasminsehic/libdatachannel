@@ -25,6 +25,7 @@ jobs:
       run: (cd build; make -j2)
 
     - name: test
+      timeout-minutes: 5
       run: ./build/tests
 
   build-macos:
@@ -46,4 +47,5 @@ jobs:
       run: (cd build; make -j2)
 
     - name: test
+      timeout-minutes: 5
       run: ./build/tests
