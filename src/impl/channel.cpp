@@ -53,11 +53,17 @@ void Channel::triggerBufferedAmount(size_t amount) {
 	size_t previous = bufferedAmount.exchange(amount);
 	size_t threshold = bufferedAmountLowThreshold.load();
 	if (previous > threshold && amount <= threshold) {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "Buffered-amount-low callback begin, thread=" << std::this_thread::get_id();
+#endif
 		try {
 			bufferedAmountLowCallback();
 		} catch (const std::exception &e) {
 			PLOG_WARNING << "Uncaught exception in callback: " << e.what();
 		}
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "Buffered-amount-low callback end, thread=" << std::this_thread::get_id();
+#endif
 	}
 }
 

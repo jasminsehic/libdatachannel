@@ -431,7 +431,15 @@ void PeerConnection::closeTransports() {
 	auto ice = std::atomic_exchange(&mIceTransport, decltype(mIceTransport)(nullptr));
 
 	if (sctp) {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "PeerConnection close waiting to unregister SCTP receive callback, pc="
+		             << this << ", thread=" << std::this_thread::get_id();
+#endif
 		sctp->onRecv(nullptr);
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "PeerConnection unregistered SCTP receive callback, pc="
+		             << this << ", thread=" << std::this_thread::get_id();
+#endif
 		sctp->onBufferedAmount(nullptr);
 	}
 
@@ -503,7 +511,15 @@ bool PeerConnection::checkFingerprint(const std::string &fingerprint) {
 
 void PeerConnection::forwardMessage(message_ptr message) {
 	if (!message) {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "PeerConnection receive callback entering remote channel close, pc="
+		             << this << ", thread=" << std::this_thread::get_id();
+#endif
 		remoteCloseDataChannels();
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+		PLOG_WARNING << "PeerConnection receive callback completed remote channel close, pc="
+		             << this << ", thread=" << std::this_thread::get_id();
+#endif
 		return;
 	}
 
