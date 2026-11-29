@@ -30,7 +30,7 @@ TestResult test_certificate_small_thread_pool() {
 	SetThreadPoolSize(1);
 
 	struct State {
-		mutex mutex;
+		mutex m;
 		condition_variable cv;
 		int arrived = 0;
 		int done = 0;
@@ -43,7 +43,7 @@ TestResult test_certificate_small_thread_pool() {
 
 	auto callback = [state, config](Description) {
 		{
-			unique_lock lock(state->mutex);
+			unique_lock lock(state->m);
 			++state->arrived;
 			state->cv.notify_all();
 			state->cv.wait_for(lock, 5s, [&]() { return state->arrived >= 2; });
