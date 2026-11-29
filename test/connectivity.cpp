@@ -36,10 +36,14 @@ TestResult test_sctp_initialization_stress() {
 	InitLogger(LogLevel::Warning);
 
 	constexpr int pairCount = 12;
+	struct StateWait {
+		std::atomic<int> connected = 0;
+		std::mutex mutex;
+		std::condition_variable condition;
+	};
+	auto state = std::make_shared<StateWait>();
 	std::vector<std::shared_ptr<PeerConnection>> peers;
-	std::atomic<int> connected = 0;
-	std::mutex mutex;
-	std::condition_variable condition;
+	std::vector<std::shared_ptr<DataChannel>> channels;
 
 	for (int i = 0; i < pairCount; ++i) {
 		Configuration config;
@@ -65,23 +69,25 @@ TestResult test_sctp_initialization_stress() {
 				peer->addRemoteCandidate(string(candidate));
 		});
 
-		auto onState = [&](PeerConnection::State state) {
-			if (state == PeerConnection::State::Connected) {
-				++connected;
-				condition.notify_all();
+		auto onState = [state](PeerConnection::State peerState) {
+			if (peerState == PeerConnection::State::Connected) {
+				++state->connected;
+				state->condition.notify_all();
 			}
 		};
 		first->onStateChange(onState);
 		second->onStateChange(onState);
 
-		first->createDataChannel("sctp-init-stress");
+		channels.push_back(first->createDataChannel("sctp-init-stress"));
 		peers.push_back(first);
 		peers.push_back(second);
 	}
 
 	{
-		std::unique_lock lock(mutex);
-		if (!condition.wait_for(lock, 30s, [&] { return connected == pairCount * 2; })) {
+		std::unique_lock lock(state->mutex);
+		if (!state->condition.wait_for(lock, 30s, [&] {
+			    return state->connected == pairCount * 2;
+		    })) {
 			for (auto const& peer : peers)
 				peer->close();
 			return TestResult(false, "Timed out waiting for concurrent SCTP negotiations");
