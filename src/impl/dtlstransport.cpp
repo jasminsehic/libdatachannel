@@ -142,7 +142,9 @@ bool DtlsTransport::send(message_ptr message) {
 		return false;
 
 	PLOG_VERBOSE << "Send size=" << message->size();
-
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto sendStart = steady_clock::now();
+#endif
 	ssize_t ret;
 	do {
 		std::lock_guard lock(mSendMutex);
@@ -156,6 +158,14 @@ bool DtlsTransport::send(message_ptr message) {
 	if (!gnutls::check(ret))
 		return false;
 
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = duration_cast<microseconds>(steady_clock::now() - sendStart).count();
+	if (duration >= 1000) {
+		PLOG_WARNING << "DTLS GnuTLS send duration_us=" << duration
+		             << ", dtls=" << this << ", size=" << message->size()
+		             << ", thread=" << std::this_thread::get_id();
+	}
+#endif
 	return mOutgoingResult;
 }
 
@@ -481,7 +491,9 @@ bool DtlsTransport::send(message_ptr message) {
 		return false;
 
 	PLOG_VERBOSE << "Send size=" << message->size();
-
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto sendStart = steady_clock::now();
+#endif
 	int ret;
 	do {
 		std::lock_guard lock(mSslMutex);
@@ -493,6 +505,14 @@ bool DtlsTransport::send(message_ptr message) {
 		                        message->size());
 	} while (!mbedtls::check(ret));
 
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = duration_cast<microseconds>(steady_clock::now() - sendStart).count();
+	if (duration >= 1000) {
+		PLOG_WARNING << "DTLS MbedTLS send duration_us=" << duration
+		             << ", dtls=" << this << ", size=" << message->size()
+		             << ", thread=" << std::this_thread::get_id();
+	}
+#endif
 	return mOutgoingResult;
 }
 
@@ -895,7 +915,9 @@ bool DtlsTransport::send(message_ptr message) {
 		return false;
 
 	PLOG_VERBOSE << "Send size=" << message->size();
-
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto sendStart = steady_clock::now();
+#endif
 	int ret, err;
 	{
 		std::lock_guard lock(mSslMutex);
@@ -907,6 +929,14 @@ bool DtlsTransport::send(message_ptr message) {
 	if (!openssl::check_error(err))
 		return false;
 
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = duration_cast<microseconds>(steady_clock::now() - sendStart).count();
+	if (duration >= 1000) {
+		PLOG_WARNING << "DTLS OpenSSL send duration_us=" << duration
+		             << ", dtls=" << this << ", size=" << message->size()
+		             << ", thread=" << std::this_thread::get_id();
+	}
+#endif
 	return mOutgoingResult;
 }
 

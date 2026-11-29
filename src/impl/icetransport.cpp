@@ -296,8 +296,21 @@ bool IceTransport::send(message_ptr message) {
 bool IceTransport::outgoing(message_ptr message) {
 	// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
 	int ds = int(message->dscp << 2);
-	return juice_send_diffserv(mAgent.get(), reinterpret_cast<const char *>(message->data()),
-	                           message->size(), ds) >= 0;
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto start = std::chrono::steady_clock::now();
+#endif
+	const int result = juice_send_diffserv(mAgent.get(), reinterpret_cast<const char *>(message->data()),
+	                                       message->size(), ds);
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now() - start).count();
+	if (duration >= 1000) {
+		PLOG_WARNING << "ICE libjuice send duration_us=" << duration
+		             << ", ice=" << this << ", size=" << message->size()
+		             << ", thread=" << std::this_thread::get_id();
+	}
+#endif
+	return result >= 0;
 }
 
 void IceTransport::changeGatheringState(GatheringState state) {
@@ -812,15 +825,36 @@ bool IceTransport::send(message_ptr message) {
 }
 
 bool IceTransport::outgoing(message_ptr message) {
-	std::lock_guard lock(mOutgoingMutex);
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto start = std::chrono::steady_clock::now();
+#endif
+	std::unique_lock lock(mOutgoingMutex, std::defer_lock);
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto lockStart = std::chrono::steady_clock::now();
+#endif
+	lock.lock();
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto lockWait = std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now() - lockStart).count();
+#endif
 	if (mOutgoingDscp != message->dscp) {
 		mOutgoingDscp = message->dscp;
 		// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
 		int ds = int(message->dscp << 2);
 		nice_agent_set_stream_tos(mNiceAgent.get(), mStreamId, ds); // ToS is the legacy name for DS
 	}
-	return nice_agent_send(mNiceAgent.get(), mStreamId, 1, message->size(),
-	                       reinterpret_cast<const char *>(message->data())) >= 0;
+	const auto result = nice_agent_send(mNiceAgent.get(), mStreamId, 1, message->size(),
+	                                    reinterpret_cast<const char *>(message->data()));
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now() - start).count();
+	if (lockWait >= 1000 || duration >= 1000) {
+		PLOG_WARNING << "ICE libnice send duration_us=" << duration
+		             << ", lock_wait_us=" << lockWait << ", ice=" << this
+		             << ", size=" << message->size() << ", thread=" << std::this_thread::get_id();
+	}
+#endif
+	return result >= 0;
 }
 
 void IceTransport::changeGatheringState(GatheringState state) {

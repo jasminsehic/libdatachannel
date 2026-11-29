@@ -98,10 +98,20 @@ void Transport::changeState(State state) {
 void Transport::incoming(message_ptr message) { recv(std::move(message)); }
 
 bool Transport::outgoing(message_ptr message) {
-	if (mLower)
-		return mLower->send(std::move(message));
-	else
-		return false;
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto start = std::chrono::steady_clock::now();
+#endif
+	const bool result = mLower ? mLower->send(std::move(message)) : false;
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	const auto duration = std::chrono::duration_cast<std::chrono::microseconds>(
+	    std::chrono::steady_clock::now() - start).count();
+	if (duration >= 1000) {
+		PLOG_WARNING << "Transport lower send duration_us=" << duration
+		             << ", transport=" << this << ", lower=" << mLower.get()
+		             << ", thread=" << std::this_thread::get_id();
+	}
+#endif
+	return result;
 }
 
 } // namespace rtc::impl
