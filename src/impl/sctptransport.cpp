@@ -821,8 +821,9 @@ void SctpTransport::sendReset(uint16_t streamId) {
 	PLOG_WARNING << "SCTP sendReset started, stream=" << streamId;
 	const int resetResult = usrsctp_setsockopt(mSock, IPPROTO_SCTP, SCTP_RESET_STREAMS, &srs, len);
 	const int resetError = errno;
-	PLOG_WARNING << "SCTP sendReset finished, stream=" << streamId << ", duration_ms="
-	             << duration_cast<milliseconds>(steady_clock::now() - resetStart).count();
+	const auto resetDuration = duration_cast<microseconds>(steady_clock::now() - resetStart).count();
+	PLOG_WARNING << "SCTP sendReset finished, stream=" << streamId
+	             << ", duration_us=" << resetDuration << ", thread=" << std::this_thread::get_id();
 	if (resetResult) {
 		if (resetError == EINVAL) {
 			PLOG_DEBUG << "SCTP stream " << streamId << " already reset";
