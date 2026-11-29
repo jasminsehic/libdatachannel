@@ -157,7 +157,6 @@ private:
 	std::mutex mDtlsTransportInitMutex;
 	shared_ptr<SctpTransport> mSctpTransport;
 	std::atomic<unsigned int> mSctpInitActive{0};
-	std::mutex mSctpTransportInitMutex;
 
 	std::unordered_map<uint16_t, weak_ptr<DataChannel>> mDataChannels; // by stream ID
 	std::vector<weak_ptr<DataChannel>> mUnassignedDataChannels;
