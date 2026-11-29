@@ -307,7 +307,10 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 	if (active > 1)
 		PLOG_WARNING << "Concurrent SCTP initialization entry: pc=" << this
 		             << ", active=" << active << ", thread=" << std::this_thread::get_id();
-	auto activeGuard = make_scope_guard([this] { --mSctpInitActive; });
+	struct ActiveGuard {
+		std::atomic<unsigned int> &active;
+		~ActiveGuard() { --active; }
+	} activeGuard{mSctpInitActive};
 	std::lock_guard initLock(mSctpTransportInitMutex);
 	try {
 		if (auto transport = std::atomic_load(&mSctpTransport))
