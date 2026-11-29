@@ -372,7 +372,14 @@ void SctpTransport::connect() {
 }
 
 bool SctpTransport::send(message_ptr message) {
+	const auto lockStart = std::chrono::steady_clock::now();
+	PLOG_DEBUG << "SCTP send lock requested transport=" << this << " thread=" << std::this_thread::get_id();
 	std::lock_guard lock(mSendMutex);
+	const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - lockStart).count();
+	if (lockWaitUs >= 1000)
+		PLOG_WARNING << "SCTP send lock acquired wait_us=" << lockWaitUs
+		             << " transport=" << this << " thread=" << std::this_thread::get_id();
 	if (state() != State::Connected)
 		return false;
 
@@ -395,7 +402,14 @@ bool SctpTransport::send(message_ptr message) {
 
 bool SctpTransport::flush() {
 	try {
+		const auto lockStart = std::chrono::steady_clock::now();
+		PLOG_DEBUG << "SCTP flush lock requested transport=" << this << " thread=" << std::this_thread::get_id();
 		std::lock_guard lock(mSendMutex);
+		const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - lockStart).count();
+		if (lockWaitUs >= 1000)
+			PLOG_WARNING << "SCTP flush lock acquired wait_us=" << lockWaitUs
+			             << " transport=" << this << " thread=" << std::this_thread::get_id();
 		if (state() != State::Connected)
 			return false;
 
@@ -409,7 +423,15 @@ bool SctpTransport::flush() {
 }
 
 void SctpTransport::closeStream(unsigned int stream) {
+	const auto lockStart = std::chrono::steady_clock::now();
+	PLOG_DEBUG << "SCTP closeStream lock requested stream=" << stream
+	           << " transport=" << this << " thread=" << std::this_thread::get_id();
 	std::lock_guard lock(mSendMutex);
+	const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - lockStart).count();
+	if (lockWaitUs >= 1000)
+		PLOG_WARNING << "SCTP closeStream lock acquired wait_us=" << lockWaitUs
+		             << " stream=" << stream << " transport=" << this << " thread=" << std::this_thread::get_id();
 
 	// RFC 8831 6.7. Closing a Data Channel
 	// Closing of a data channel MUST be signaled by resetting the corresponding outgoing streams
@@ -538,7 +560,14 @@ void SctpTransport::doRecv() {
 }
 
 void SctpTransport::doFlush() {
+	const auto lockStart = std::chrono::steady_clock::now();
+	PLOG_DEBUG << "SCTP doFlush lock requested transport=" << this << " thread=" << std::this_thread::get_id();
 	std::lock_guard lock(mSendMutex);
+	const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now() - lockStart).count();
+	if (lockWaitUs >= 1000)
+		PLOG_WARNING << "SCTP doFlush lock acquired wait_us=" << lockWaitUs
+		             << " transport=" << this << " thread=" << std::this_thread::get_id();
 	--mPendingFlushCount;
 	try {
 		trySendQueue();
