@@ -785,11 +785,19 @@ void SctpTransport::updateBufferedAmount(uint16_t streamId, ptrdiff_t delta) {
 }
 
 void SctpTransport::triggerBufferedAmount(uint16_t streamId, size_t amount) {
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	PLOG_WARNING << "SCTP buffered callback begin, stream=" << streamId
+	             << ", amount=" << amount << ", thread=" << std::this_thread::get_id();
+#endif
 	try {
 		mBufferedAmountCallback(streamId, amount);
 	} catch (const std::exception &e) {
 		PLOG_WARNING << "SCTP buffered amount callback: " << e.what();
 	}
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+	PLOG_WARNING << "SCTP buffered callback end, stream=" << streamId
+	             << ", thread=" << std::this_thread::get_id();
+#endif
 }
 
 void SctpTransport::sendReset(uint16_t streamId) {
