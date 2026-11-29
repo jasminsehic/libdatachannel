@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <future>
 #include <mutex>
@@ -1187,9 +1188,13 @@ public:
 		{
 			std::unique_lock lock(mGateMutex);
 			if (mBlocked) {
+				PLOG_WARNING << "SCTP controlled lower send blocked, lower=" << this
+				             << ", thread=" << std::this_thread::get_id();
 				mEntered = true;
 				mGateCondition.notify_all();
 				mGateCondition.wait(lock, [&] { return !mBlocked; });
+				PLOG_WARNING << "SCTP controlled lower send released, lower=" << this
+				             << ", thread=" << std::this_thread::get_id();
 			}
 		}
 
@@ -1258,6 +1263,19 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	std::atomic<int> contenderStarted = 0;
 	std::atomic<int> contenderCompleted = 0;
 	std::shared_future<std::shared_ptr<Certificate>> certificateFuture;
+	std::atomic<bool> testFinished = false;
+	std::mutex watchdogMutex;
+	std::condition_variable watchdogCondition;
+	std::thread watchdog([&] {
+		std::unique_lock lock(watchdogMutex);
+		if (!watchdogCondition.wait_for(lock, std::chrono::seconds(90), [&] {
+			    return testFinished.load();
+		    })) {
+			PLOG_ERROR << "SCTP lower-transport starvation test exceeded 90-second watchdog";
+			std::_Exit(EXIT_FAILURE);
+		}
+	});
+	std::chrono::steady_clock::time_point certificateQueuedAt;
 	bool sendsCompleted = true;
 	bool certificateCompleted = true;
 	ThreadPoolStats blockedStats{0, 0, 0};
@@ -1342,6 +1360,7 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 			failure = "Blocked SCTP sends did not occupy all 16 thread-pool workers";
 
 		if (failure.empty()) {
+			certificateQueuedAt = std::chrono::steady_clock::now();
 			certificateFuture = makeCertificateForTesting();
 			stats = getThreadPoolStats();
 			if (stats.busyWorkerCount != workerCount || stats.queuedTaskCount < 1 ||
@@ -1419,12 +1438,17 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	if (!certificateCompleted && failure.empty())
 		failure = "Certificate task did not complete after an SCTP worker was released";
 
+	const auto certificateDelayUs = certificateCompleted && certificateFuture.valid()
+	    ? std::chrono::duration_cast<std::chrono::microseconds>(
+	          std::chrono::steady_clock::now() - certificateQueuedAt).count()
+	    : -1;
 	std::clog << "SCTP lower-transport starvation reproduction: workers="
 	          << blockedStats.workerCount << ", busy=" << blockedStats.busyWorkerCount
 	          << ", queued=" << blockedStats.queuedTaskCount
 	          << ", lock_contenders=" << contenderStarted.load()
 	          << ", lock_contenders_completed=" << contenderCompleted.load()
-	          << ", certificate_completed=" << certificateCompleted << std::endl;
+	          << ", certificate_completed=" << certificateCompleted
+	          << ", certificate_delay_us=" << certificateDelayUs << std::endl;
 
 	for (auto &pair : pairs) {
 		if (pair.a)
@@ -1436,6 +1460,9 @@ bool runSctpLowerTransportStarvationTest(std::string &failure) {
 	certificateFuture = {};
 	rtc::Cleanup().wait();
 
+	testFinished = true;
+	watchdogCondition.notify_all();
+	watchdog.join();
 	return failure.empty();
 }
 #endif
