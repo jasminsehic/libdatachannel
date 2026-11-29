@@ -7,6 +7,9 @@
  */
 
 #include "threadpool.hpp"
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+#include "threadpooldiagnostics.hpp"
+#endif
 #include "utils.hpp"
 
 namespace rtc::impl {
