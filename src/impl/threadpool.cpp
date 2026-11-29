@@ -56,6 +56,7 @@ void ThreadPool::clear() {
 
 void ThreadPool::run() {
 	utils::this_thread::set_name("RTC worker");
+	PLOG_DEBUG << "ThreadPool worker started thread=" << std::this_thread::get_id();
 	++mBusyWorkers;
 	scope_guard guard([&]() { --mBusyWorkers; });
 	while (runOne()) {
@@ -64,7 +65,13 @@ void ThreadPool::run() {
 
 bool ThreadPool::runOne() {
 	if (auto task = dequeue()) {
+		const auto start = clock::now();
+		PLOG_DEBUG << "ThreadPool task started thread=" << std::this_thread::get_id();
 		task();
+		const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - start).count();
+		if (elapsed >= 100000)
+			PLOG_WARNING << "ThreadPool task completed duration_us=" << elapsed
+			             << " thread=" << std::this_thread::get_id();
 		return true;
 	}
 	return false;
