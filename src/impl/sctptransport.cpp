@@ -71,7 +71,7 @@ public:
 			             << ", thread=" << std::this_thread::get_id()
 			             << ", owner=" << ownerId << ", owner_operation="
 			             << (ownerOp ? ownerOp : "unknown")
-			             << ", owner_held_ms=" << heldNs / 1000000;
+			             << ", owner_held_us=" << heldNs / 1000;
 			m_lock.lock();
 		}
 		m_acquired = steady_clock::now();
@@ -81,17 +81,17 @@ public:
 			m_ownerOperation.store(m_operation);
 			m_acquiredNs.store(nowNs());
 		}
-		auto const wait = duration_cast<milliseconds>(m_acquired - m_waitStart).count();
-		if (wait >= 50) {
-			PLOG_WARNING << "SCTP send mutex wait=" << wait << "ms, operation=" << m_operation
+		auto const wait = duration_cast<microseconds>(m_acquired - m_waitStart).count();
+		if (wait >= 1000) {
+			PLOG_WARNING << "SCTP send mutex wait=" << wait << "us, operation=" << m_operation
 			             << ", thread=" << std::this_thread::get_id();
 		}
 	}
 
 	~TimedSendLock() {
-		auto const held = duration_cast<milliseconds>(steady_clock::now() - m_acquired).count();
-		if (held >= 100) {
-			PLOG_WARNING << "SCTP send mutex held=" << held << "ms, operation=" << m_operation
+		auto const held = duration_cast<microseconds>(steady_clock::now() - m_acquired).count();
+		if (held >= 1000) {
+			PLOG_WARNING << "SCTP send mutex held=" << held << "us, operation=" << m_operation
 			             << ", thread=" << std::this_thread::get_id();
 		}
 		if (m_depth.fetch_sub(1) == 1) {
@@ -744,9 +744,9 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 		const char zero = 0;
 		ret = usrsctp_sendv(mSock, &zero, 1, nullptr, 0, &spa, sizeof(spa), SCTP_SENDV_SPA, 0);
 	}
-	const auto sendDuration = duration_cast<milliseconds>(steady_clock::now() - sendStart).count();
-	if (sendDuration >= 10) {
-		PLOG_WARNING << "SCTP usrsctp_sendv duration_ms=" << sendDuration
+	const auto sendDuration = duration_cast<microseconds>(steady_clock::now() - sendStart).count();
+	if (sendDuration >= 1000) {
+		PLOG_WARNING << "SCTP usrsctp_sendv duration_us=" << sendDuration
 		             << ", stream=" << message->stream << ", size=" << message->size()
 		             << ", thread=" << std::this_thread::get_id();
 	}
