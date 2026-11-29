@@ -8,7 +8,7 @@
 
 #include "rtc/rtc.hpp"
 #include "test.hpp"
-#include "impl/threadpool.hpp"
+#include "impl/threadpooldiagnostics.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -218,11 +218,12 @@ TestResult test_sctp_teardown_stress() {
 	}
 	startRace = true;
 
-	auto const saturationDeadline = steady_clock::now() + 5s;
+	auto const saturationDeadline = std::chrono::steady_clock::now() + 5s;
 	bool poolSaturated = false;
-	while (steady_clock::now() < saturationDeadline) {
-		auto &pool = rtc::impl::ThreadPool::Instance();
-		if (pool.busyWorkerCount() == pool.count() && pool.queuedTaskCount() > 0) {
+	while (std::chrono::steady_clock::now() < saturationDeadline) {
+		auto const stats = rtc::impl::getThreadPoolStats();
+		if (stats.workerCount > 0 && stats.busyWorkerCount == stats.workerCount &&
+		    stats.queuedTaskCount > 0) {
 			poolSaturated = true;
 			break;
 		}
