@@ -7,6 +7,9 @@
  */
 
 #include "threadpool.hpp"
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+#include "threadpooldiagnostics.hpp"
+#endif
 #include "utils.hpp"
 
 namespace rtc::impl {
@@ -93,5 +96,13 @@ std::function<void()> ThreadPool::dequeue() {
 	}
 	return nullptr;
 }
+
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+ThreadPoolStats getThreadPoolStats() {
+	auto &pool = ThreadPool::Instance();
+	return {pool.count(), pool.busyWorkerCount(), pool.queuedTaskCount()};
+}
+#endif
+
 
 } // namespace rtc::impl
