@@ -8,6 +8,7 @@
 
 #include "rtc/rtc.hpp"
 #include "test.hpp"
+#include "../src/impl/threadpool.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -38,10 +39,10 @@ TestResult test_sctp_teardown_stress() {
 	Cleanup().wait();
 	SetThreadPoolSize(16);
 
-	constexpr int pairCount = 12;
+	constexpr int pairCount = 16;
 	constexpr int senderCount = 3;
 	constexpr int messagesPerSender = 8;
-	constexpr int probeCount = 24;
+	constexpr int probeCount = 32;
 	struct StateWait {
 		std::atomic<int> connected = 0;
 		std::atomic<int> opened = 0;
@@ -221,6 +222,17 @@ TestResult test_sctp_teardown_stress() {
 	}
 	startRace = true;
 
+	auto const saturationDeadline = steady_clock::now() + 5s;
+	bool poolSaturated = false;
+	while (steady_clock::now() < saturationDeadline) {
+		auto &pool = rtc::impl::ThreadPool::Instance();
+		if (pool.busyWorkerCount() == pool.count() && pool.queuedTaskCount() > 0) {
+			poolSaturated = true;
+			break;
+		}
+		this_thread::sleep_for(1ms);
+	}
+
 	for (auto& thread : closers)
 		thread.join();
 	for (auto& thread : offerThreads)
@@ -228,8 +240,10 @@ TestResult test_sctp_teardown_stress() {
 	for (auto& thread : destroyers)
 		thread.join();
 
-	const bool allChannelsClosed = state->closed == pairCount * 2;
-	for (auto& peer : probes)
+	auto const allChannelsClosed = waitFor([&] {
+		return state->closed == pairCount * 2;
+	}, "Timed out waiting for data-channel close callbacks");
+		for (auto& peer : probes)
 		peer->close();
 	probes.clear();
 	channels.clear();
@@ -239,8 +253,10 @@ TestResult test_sctp_teardown_stress() {
 		return TestResult(false, "Remote-offer processing did not complete for every probe");
 	if (!offerError.empty())
 		return TestResult(false, "Remote-offer probe failed: " + offerError);
-	if (!allChannelsClosed)
-		return TestResult(false, "Not all data channels closed during peer teardown");
+	if (!allChannelsClosed.success)
+		return allChannelsClosed;
+	if (!poolSaturated)
+		return TestResult(false, "Concurrent teardown and offer processing did not saturate the worker pool");
 	return TestResult(true);
 }
 
