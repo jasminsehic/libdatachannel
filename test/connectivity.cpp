@@ -10,6 +10,7 @@
 #include "test.hpp"
 #include "impl/threadpooldiagnostics.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -278,7 +279,8 @@ TestResult test_sctp_teardown_stress() {
 		return TestResult(false, "Remote-offer probe failed: " + offerError);
 	if (!allChannelsClosed.success)
 		return allChannelsClosed;
-	if (maxQueuedTasks == 0 || maxBusyWorkers < 16)
+	if (finalStats.workerCount <= 0 || maxQueuedTasks == 0 ||
+	    maxBusyWorkers < finalStats.workerCount)
 		return TestResult(false, "Concurrent teardown and offer processing did not saturate the worker pool");
 	return TestResult(true);
 }
