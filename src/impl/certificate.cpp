@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 namespace rtc::impl {
@@ -625,8 +626,25 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 // Common for GnuTLS, Mbed TLS, and OpenSSL
 
 future_certificate_ptr make_certificate(CertificateType type) {
-	return ThreadPool::Instance().enqueue([type, token = Init::Instance().token()]() {
-		return std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
+	const auto queuedAt = std::chrono::steady_clock::now();
+	return ThreadPool::Instance().enqueue([type, queuedAt, token = Init::Instance().token()]() {
+		const auto startedAt = std::chrono::steady_clock::now();
+		const auto queueDelay =
+		    std::chrono::duration_cast<std::chrono::milliseconds>(startedAt - queuedAt).count();
+		if (queueDelay >= 10) {
+			PLOG_WARNING << "Certificate task queue delay=" << queueDelay
+			             << "ms, thread=" << std::this_thread::get_id();
+		}
+		const auto result = std::make_shared<Certificate>(
+		    Certificate::Generate(type, "libdatachannel"));
+		const auto duration =
+		    std::chrono::duration_cast<std::chrono::milliseconds>(
+		        std::chrono::steady_clock::now() - startedAt).count();
+		if (duration >= 10) {
+			PLOG_WARNING << "Certificate generation duration=" << duration
+			             << "ms, thread=" << std::this_thread::get_id();
+		}
+		return result;
 	});
 }
 
