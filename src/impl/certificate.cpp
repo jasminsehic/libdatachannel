@@ -630,19 +630,19 @@ future_certificate_ptr make_certificate(CertificateType type) {
 	return ThreadPool::Instance().enqueue([type, queuedAt, token = Init::Instance().token()]() {
 		const auto startedAt = std::chrono::steady_clock::now();
 		const auto queueDelay =
-		    std::chrono::duration_cast<std::chrono::milliseconds>(startedAt - queuedAt).count();
-		if (queueDelay >= 10) {
+		    std::chrono::duration_cast<std::chrono::microseconds>(startedAt - queuedAt).count();
+		if (queueDelay >= 1000) {
 			PLOG_WARNING << "Certificate task queue delay=" << queueDelay
-			             << "ms, thread=" << std::this_thread::get_id();
+			             << "us, thread=" << std::this_thread::get_id();
 		}
 		const auto result = std::make_shared<Certificate>(
 		    Certificate::Generate(type, "libdatachannel"));
 		const auto duration =
-		    std::chrono::duration_cast<std::chrono::milliseconds>(
+		    std::chrono::duration_cast<std::chrono::microseconds>(
 		        std::chrono::steady_clock::now() - startedAt).count();
-		if (duration >= 10) {
+		if (duration >= 1000) {
 			PLOG_WARNING << "Certificate generation duration=" << duration
-			             << "ms, thread=" << std::this_thread::get_id();
+			             << "us, thread=" << std::this_thread::get_id();
 		}
 		return result;
 	});
