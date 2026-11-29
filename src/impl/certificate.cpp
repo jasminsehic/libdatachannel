@@ -597,8 +597,15 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 // Common for GnuTLS, Mbed TLS, and OpenSSL
 
 future_certificate_ptr make_certificate(CertificateType type) {
+	PLOG_DEBUG << "Certificate task enqueued type=" << static_cast<int>(type)
+	           << " thread=" << std::this_thread::get_id();
 	return ThreadPool::Instance().enqueue([type, token = Init::Instance().token()]() {
-		return std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
+		PLOG_DEBUG << "Certificate task started type=" << static_cast<int>(type)
+		           << " thread=" << std::this_thread::get_id();
+		auto certificate = std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
+		PLOG_DEBUG << "Certificate task completed type=" << static_cast<int>(type)
+		           << " thread=" << std::this_thread::get_id();
+		return certificate;
 	});
 }
 
