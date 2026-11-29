@@ -53,6 +53,33 @@ using namespace std::chrono;
 
 namespace rtc::impl {
 
+namespace {
+class TimedSendLock {
+public:
+	TimedSendLock(std::recursive_mutex &mutex, const char *operation)
+	    : m_operation(operation), m_waitStart(steady_clock::now()), m_lock(mutex),
+	      m_acquired(steady_clock::now()) {
+		auto const wait = duration_cast<milliseconds>(m_acquired - m_waitStart).count();
+		if (wait >= 50)
+			PLOG_WARNING << "SCTP send mutex wait=" << wait << "ms, operation=" << m_operation
+			             << ", thread=" << std::this_thread::get_id();
+	}
+
+	~TimedSendLock() {
+		auto const held = duration_cast<milliseconds>(steady_clock::now() - m_acquired).count();
+		if (held >= 100)
+			PLOG_WARNING << "SCTP send mutex held=" << held << "ms, operation=" << m_operation
+			             << ", thread=" << std::this_thread::get_id();
+	}
+
+private:
+	const char *m_operation;
+	steady_clock::time_point m_waitStart;
+	std::unique_lock<std::recursive_mutex> m_lock;
+	steady_clock::time_point m_acquired;
+};
+} // namespace
+
 using utils::to_uint16;
 using utils::to_uint32;
 
@@ -372,7 +399,7 @@ void SctpTransport::connect() {
 }
 
 bool SctpTransport::send(message_ptr message) {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "send");
 	if (state() != State::Connected)
 		return false;
 
@@ -397,7 +424,7 @@ bool SctpTransport::send(message_ptr message) {
 
 bool SctpTransport::flush() {
 	try {
-		std::lock_guard lock(mSendMutex);
+		TimedSendLock lock(mSendMutex, "flush");
 		if (state() != State::Connected)
 			return false;
 
@@ -411,7 +438,7 @@ bool SctpTransport::flush() {
 }
 
 void SctpTransport::closeStream(unsigned int stream) {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "closeStream");
 
 	// RFC 8831 6.7. Closing a Data Channel
 	// Closing of a data channel MUST be signaled by resetting the corresponding outgoing streams
@@ -540,7 +567,7 @@ void SctpTransport::doRecv() {
 }
 
 void SctpTransport::doFlush() {
-	std::lock_guard lock(mSendMutex);
+	TimedSendLock lock(mSendMutex, "doFlush");
 	--mPendingFlushCount;
 	try {
 		trySendQueue();
