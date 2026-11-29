@@ -7,6 +7,9 @@
  */
 
 #include "certificate.hpp"
+#ifdef RTC_ENABLE_INTERNAL_TESTS
+#include "threadpooldiagnostics.hpp"
+#endif
 #include "threadpool.hpp"
 
 #include <algorithm>
