@@ -577,6 +577,7 @@ install(FILES
 
 # Tests
 if(NOT NO_TESTS)
+	target_compile_definitions(datachannel PRIVATE RTC_ENABLE_INTERNAL_TESTS)
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
 		# Add resource files needed for UWP apps.
 		add_executable(datachannel-tests ${TESTS_SOURCES} ${TESTS_HEADERS} ${TESTS_UWP_RESOURCES})
@@ -595,7 +596,8 @@ if(NOT NO_TESTS)
 	target_include_directories(datachannel-tests PRIVATE
 		${CMAKE_CURRENT_SOURCE_DIR}/include/rtc
 		${CMAKE_CURRENT_SOURCE_DIR}/src)
-	target_link_libraries(datachannel-tests datachannel Threads::Threads plog::plog)
+	target_compile_definitions(datachannel-tests PRIVATE RTC_ENABLE_INTERNAL_TESTS)
+	target_link_libraries(datachannel-tests datachannel Threads::Threads)
 
 	# Benchmark
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
