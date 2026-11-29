@@ -24,6 +24,7 @@ using chrono::steady_clock;
 TestResult test_connectivity();
 TestResult test_connectivity_fail_on_wrong_fingerprint();
 TestResult test_sctp_teardown_stress();
+TestResult test_sctp_lower_transport_starvation();
 TestResult test_threadpool_certificate_starvation();
 TestResult test_dtls_startup_after_remote_description();
 TestResult test_pem();
@@ -91,6 +92,7 @@ static const vector<Test> tests = {
     Test("WebRTC connectivity", test_connectivity),
     Test("Thread-pool certificate starvation", test_threadpool_certificate_starvation),
     Test("SCTP teardown and offer stress", test_sctp_teardown_stress),
+    Test("SCTP lower-transport starvation", test_sctp_lower_transport_starvation),
     Test("WebRTC broken fingerprint", test_connectivity_fail_on_wrong_fingerprint),
     Test("pem", test_pem),
     // TODO: Temporarily disabled as the Open Relay TURN server is unreliable

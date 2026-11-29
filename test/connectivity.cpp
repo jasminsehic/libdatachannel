@@ -9,6 +9,7 @@
 #include "rtc/rtc.hpp"
 #include "test.hpp"
 #include "impl/threadpooldiagnostics.hpp"
+#include "impl/sctptransport.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -155,6 +156,288 @@ TestResult test_threadpool_certificate_starvation() {
 	return TestResult(true);
 }
 
+
+
+namespace {
+
+class BlockingSctpLowerTransport final : public rtc::impl::Transport {
+public:
+	void setPeer(const std::shared_ptr<BlockingSctpLowerTransport> &peer) { mPeer = peer; }
+
+	void block() {
+		std::lock_guard lock(mMutex);
+		mBlocked = true;
+		mEntered = false;
+	}
+
+	bool waitUntilEntered(std::chrono::milliseconds timeout) {
+		std::unique_lock lock(mMutex);
+		return mCondition.wait_for(lock, timeout, [&] { return mEntered; });
+	}
+
+	void release() {
+		{
+			std::lock_guard lock(mMutex);
+			mBlocked = false;
+		}
+		mCondition.notify_all();
+	}
+
+	bool send(message_ptr message) override {
+		{
+			std::unique_lock lock(mMutex);
+			if (mBlocked) {
+				mEntered = true;
+				mCondition.notify_all();
+				mCondition.wait(lock, [&] { return !mBlocked; });
+			}
+		}
+
+		if (auto peer = mPeer.lock())
+			peer->deliver(std::move(message));
+		return true;
+	}
+
+	void deliver(message_ptr message) { recv(std::move(message)); }
+
+private:
+	std::weak_ptr<BlockingSctpLowerTransport> mPeer;
+	std::mutex mMutex;
+	std::condition_variable mCondition;
+	bool mBlocked = false;
+	bool mEntered = false;
+};
+
+} // namespace
+
+TestResult test_sctp_lower_transport_starvation() {
+	InitLogger(LogLevel::Warning);
+	Cleanup().wait();
+	SetThreadPoolSize(16);
+	Preload();
+
+	constexpr int workerCount = 16;
+	struct Pair {
+		std::shared_ptr<BlockingSctpLowerTransport> lowerA;
+		std::shared_ptr<BlockingSctpLowerTransport> lowerB;
+		std::shared_ptr<rtc::impl::SctpTransport> a;
+		std::shared_ptr<rtc::impl::SctpTransport> b;
+	};
+
+	std::vector<Pair> pairs;
+	std::atomic<int> connected = 0;
+	std::mutex connectedMutex;
+	std::condition_variable connectedCondition;
+	std::vector<std::future<void>> sends;
+	std::vector<std::thread> contenders;
+	std::atomic<int> contenderStarted = 0;
+	std::atomic<int> contenderCompleted = 0;
+	std::shared_future<std::shared_ptr<rtc::impl::Certificate>> certificateFuture;
+	bool success = false;
+	string failure;
+
+	auto cleanup = [&] {
+		for (auto &pair : pairs) {
+			pair.lowerA->release();
+			pair.lowerB->release();
+		}
+		for (auto &send : sends)
+			if (send.valid())
+				send.wait();
+		for (auto &thread : contenders)
+			if (thread.joinable())
+				thread.join();
+		for (auto &pair : pairs) {
+			if (pair.a)
+				pair.a->close();
+			if (pair.b)
+				pair.b->close();
+		}
+		pairs.clear();
+		certificateFuture = {};
+		Cleanup().wait();
+	};
+
+	try {
+		Configuration config;
+		for (int i = 0; i < workerCount; ++i) {
+			auto lowerA = std::make_shared<BlockingSctpLowerTransport>();
+			auto lowerB = std::make_shared<BlockingSctpLowerTransport>();
+			lowerA->setPeer(lowerB);
+			lowerB->setPeer(lowerA);
+
+			auto onState = [&](rtc::impl::Transport::State state) {
+				if (state == rtc::impl::Transport::State::Connected) {
+					connected.fetch_add(1);
+					connectedCondition.notify_all();
+				}
+			};
+
+			Pair pair;
+			pair.lowerA = lowerA;
+			pair.lowerB = lowerB;
+			pair.a = std::make_shared<rtc::impl::SctpTransport>(
+			    lowerA, config, rtc::impl::SctpTransport::Ports{}, nullptr, nullptr, onState);
+			pair.b = std::make_shared<rtc::impl::SctpTransport>(
+			    lowerB, config, rtc::impl::SctpTransport::Ports{}, nullptr, nullptr, onState);
+			pairs.push_back(std::move(pair));
+		}
+
+		for (auto &pair : pairs) {
+			pair.a->start();
+			pair.b->start();
+		}
+
+		{
+			std::unique_lock lock(connectedMutex);
+			if (!connectedCondition.wait_for(lock, std::chrono::seconds(20), [&] {
+				    return connected.load() == workerCount * 2;
+			    })) {
+				failure = "Timed out establishing all controlled SCTP associations";
+			}
+		}
+
+		if (failure.empty()) {
+			for (auto &pair : pairs)
+				pair.lowerA->block();
+
+			for (auto &pair : pairs) {
+				auto transport = pair.a;
+				sends.push_back(rtc::impl::enqueueThreadPoolTaskForTesting([transport] {
+					if (!transport->send(rtc::make_message(1, rtc::Message::Binary, 0)))
+						throw std::runtime_error("Controlled SCTP send was not accepted");
+				}));
+			}
+
+			for (auto &pair : pairs) {
+				if (!pair.lowerA->waitUntilEntered(std::chrono::seconds(10))) {
+					failure = "A controlled SCTP send did not reach the blocked lower transport";
+					break;
+				}
+			}
+		}
+
+		auto stats = rtc::impl::getThreadPoolStats();
+		if (failure.empty() &&
+		    (stats.workerCount != workerCount || stats.busyWorkerCount != workerCount)) {
+			failure = "Blocked SCTP sends did not occupy all 16 thread-pool workers";
+		}
+
+		if (failure.empty()) {
+			certificateFuture = rtc::impl::makeCertificateForTesting();
+			stats = rtc::impl::getThreadPoolStats();
+			if (stats.busyWorkerCount != workerCount || stats.queuedTaskCount < 1 ||
+			    certificateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::timeout) {
+				failure = "Certificate task was not queued behind the blocked SCTP sends";
+			}
+		}
+
+		if (failure.empty()) {
+			for (auto &pair : pairs) {
+				auto transport = pair.a;
+				contenders.emplace_back([transport, &contenderStarted, &contenderCompleted] {
+					contenderStarted.fetch_add(1);
+					transport->flush();
+					contenderCompleted.fetch_add(1);
+				});
+			}
+
+			const auto contenderDeadline = std::chrono::steady_clock::now() +
+			                               std::chrono::seconds(5);
+			while (contenderStarted.load() != workerCount &&
+			       std::chrono::steady_clock::now() < contenderDeadline)
+				std::this_thread::yield();
+
+			if (contenderStarted.load() != workerCount) {
+				failure = "Not all SCTP lock contenders started";
+			} else {
+				std::this_thread::sleep_for(std::chrono::milliseconds(50));
+				if (contenderCompleted.load() != 0)
+					failure = "SCTP flush contenders unexpectedly bypassed the held send mutex";
+			}
+		}
+
+		if (failure.empty()) {
+			// Queue the normal SCTP close/flush work while every worker is blocked in
+			// the lower transport. It must drain after the lower transport is released.
+			for (auto &pair : pairs)
+				pair.a->close();
+
+			stats = rtc::impl::getThreadPoolStats();
+			if (stats.queuedTaskCount < 1)
+				failure = "SCTP close work was not queued while the workers were blocked";
+		}
+	} catch (const std::exception &e) {
+		failure = e.what();
+	}
+
+	const auto blockedStats = rtc::impl::getThreadPoolStats();
+	for (auto &pair : pairs) {
+		pair.lowerA->release();
+		pair.lowerB->release();
+	}
+
+	bool sendsCompleted = true;
+	for (auto &send : sends) {
+		if (send.valid() &&
+		    send.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+			sendsCompleted = false;
+	}
+	for (auto &send : sends) {
+		if (send.valid()) {
+			try {
+				send.get();
+			} catch (const std::exception &e) {
+				if (failure.empty())
+					failure = e.what();
+			}
+		}
+	}
+	for (auto &thread : contenders)
+		if (thread.joinable())
+			thread.join();
+
+	bool certificateCompleted = true;
+	if (certificateFuture.valid())
+		certificateCompleted =
+		    certificateFuture.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+
+	if (!sendsCompleted && failure.empty())
+		failure = "Blocked SCTP sends did not drain after releasing the lower transports";
+	if (contenderCompleted.load() != contenderStarted.load() && failure.empty())
+		failure = "SCTP flush contenders did not complete after releasing the send mutex";
+	if (!certificateCompleted && failure.empty())
+		failure = "Certificate task did not complete after an SCTP worker was released";
+	if (certificateCompleted && certificateFuture.valid()) {
+		try {
+			certificateFuture.get();
+		} catch (const std::exception &e) {
+			if (failure.empty())
+				failure = e.what();
+		}
+	}
+
+	std::clog << "SCTP lower-transport starvation reproduction: workers="
+	          << blockedStats.workerCount << ", busy=" << blockedStats.busyWorkerCount
+	          << ", queued=" << blockedStats.queuedTaskCount
+	          << ", lock_contenders=" << contenderStarted.load()
+	          << ", lock_contenders_completed=" << contenderCompleted.load()
+	          << ", certificate_completed=" << certificateCompleted << std::endl;
+
+	for (auto &pair : pairs) {
+		if (pair.a)
+			pair.a->close();
+		if (pair.b)
+			pair.b->close();
+	}
+	pairs.clear();
+	certificateFuture = {};
+	Cleanup().wait();
+
+	if (!failure.empty())
+		return TestResult(false, failure);
+	return TestResult(true);
+}
 
 TestResult test_sctp_teardown_stress() {
 	InitLogger(LogLevel::Warning);
