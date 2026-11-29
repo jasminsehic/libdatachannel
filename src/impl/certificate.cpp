@@ -624,10 +624,45 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 
 // Common for GnuTLS, Mbed TLS, and OpenSSL
 
+struct FutureCertificate::State {
+	explicit State(CertificateType type)
+	    : mType(type), mFuture(mPromise.get_future().share()),
+	      mInitToken(Init::Instance().token()) {}
+
+	void generate() {
+		std::call_once(mOnce, [this]() {
+			try {
+				mPromise.set_value(
+				    std::make_shared<Certificate>(Certificate::Generate(mType, "libdatachannel")));
+			} catch (...) {
+				mPromise.set_exception(std::current_exception());
+			}
+		});
+	}
+
+	certificate_ptr get() {
+		generate();
+		return mFuture.get();
+	}
+
+private:
+	const CertificateType mType;
+	std::promise<certificate_ptr> mPromise;
+	std::shared_future<certificate_ptr> mFuture;
+	std::once_flag mOnce;
+	const init_token mInitToken;
+};
+
+certificate_ptr FutureCertificate::get() const {
+	if (!mState)
+		throw std::future_error(std::future_errc::no_state);
+	return mState->get();
+}
+
 future_certificate_ptr make_certificate(CertificateType type) {
-	return ThreadPool::Instance().enqueue([type, token = Init::Instance().token()]() {
-		return std::make_shared<Certificate>(Certificate::Generate(type, "libdatachannel"));
-	});
+	auto state = std::make_shared<FutureCertificate::State>(type);
+	ThreadPool::Instance().enqueue([state]() { state->generate(); });
+	return FutureCertificate(std::move(state));
 }
 
 CertificateFingerprint Certificate::fingerprint() const {
