@@ -42,6 +42,11 @@ public:
 	ThreadPool &operator=(ThreadPool &&) = delete;
 
 	int count() const;
+	int busyWorkerCount() const { return mBusyWorkers.load(); }
+	std::size_t queuedTaskCount() const {
+		std::unique_lock lock(mMutex);
+		return mTasks.size();
+	}
 	void spawn(int count = 1);
 	void join();
 	void clear();
