@@ -311,7 +311,6 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 		std::atomic<unsigned int> &active;
 		~ActiveGuard() { --active; }
 	} activeGuard{mSctpInitActive};
-	std::lock_guard initLock(mSctpTransportInitMutex);
 	try {
 		if (auto transport = std::atomic_load(&mSctpTransport))
 			return transport;
