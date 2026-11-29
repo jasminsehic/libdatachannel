@@ -8,7 +8,7 @@
 
 #include "rtc/rtc.hpp"
 #include "test.hpp"
-#include "../src/impl/threadpool.hpp"
+#include "impl/threadpool.hpp"
 
 #include <atomic>
 #include <chrono>
