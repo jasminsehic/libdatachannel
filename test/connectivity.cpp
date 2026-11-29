@@ -149,7 +149,7 @@ TestResult test_threadpool_certificate_starvation() {
 
 	std::clog << "Thread-pool starvation reproduction: workers=" << workerCount
 	          << ", queued_tasks=" << queuedStats.queuedTaskCount
-	          << ", certificate_queue_delay_us=" << queueDelay
+	          << ", certificate_completion_us=" << queueDelay
 	          << ", requester_wait_us="
 	          << std::chrono::duration_cast<std::chrono::microseconds>(requesterWait).count()
 	          << std::endl;
