@@ -53,7 +53,7 @@ TestResult test_certificate_small_thread_pool() {
 		auto dc = pc->createDataChannel("test");
 		pc->setLocalDescription();
 
-		unique_lock lock(state->mutex);
+		unique_lock lock(state->m);
 		state->peerConnections.push_back(std::move(pc));
 		++state->done;
 		state->cv.notify_all();
@@ -70,7 +70,7 @@ TestResult test_certificate_small_thread_pool() {
 	pc2->setLocalDescription();
 
 	{
-		unique_lock lock(state->mutex);
+		unique_lock lock(state->m);
 		if (!state->cv.wait_for(lock, 10s, [&]() { return state->done >= 2; })) {
 			(void)new auto(
 			    std::make_tuple(std::move(pc1), std::move(pc2), std::move(dc1), std::move(dc2)));
@@ -81,7 +81,7 @@ TestResult test_certificate_small_thread_pool() {
 	pc1->close();
 	pc2->close();
 	{
-		unique_lock lock(state->mutex);
+		unique_lock lock(state->m);
 		for (auto &pc : state->peerConnections)
 			pc->close();
 		state->peerConnections.clear();
