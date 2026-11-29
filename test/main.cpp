@@ -9,6 +9,7 @@
 #include <chrono>
 #include <iostream>
 #include <thread>
+#include <string>
 
 #include "test.hpp"
 #include <rtc/rtc.hpp>
@@ -132,6 +133,11 @@ static const vector<Test> tests = {
 };
 
 int main(int argc, char **argv) {
+	if (argc == 2 && std::string(argv[1]) == "--certificate-starvation-only") {
+		auto result = test_certificate_small_thread_pool().success;
+		return result ? 0 : 1;
+	}
+
 	rtc::SetThreadPoolSize(4);
 
 	int success_tests = 0;
