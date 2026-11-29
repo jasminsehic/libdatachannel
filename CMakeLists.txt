@@ -597,7 +597,17 @@ if(NOT NO_TESTS)
 		${CMAKE_CURRENT_SOURCE_DIR}/include/rtc
 		${CMAKE_CURRENT_SOURCE_DIR}/src)
 	target_compile_definitions(datachannel-tests PRIVATE RTC_ENABLE_INTERNAL_TESTS)
-	target_link_libraries(datachannel-tests datachannel Threads::Threads)
+	target_link_libraries(datachannel-tests datachannel Threads::Threads plog::plog)
+	if(USE_GNUTLS)
+		target_compile_definitions(datachannel-tests PRIVATE USE_GNUTLS=1)
+		target_link_libraries(datachannel-tests PRIVATE GnuTLS::GnuTLS)
+	elseif(USE_MBEDTLS)
+		target_compile_definitions(datachannel-tests PRIVATE USE_MBEDTLS=1)
+		target_link_libraries(datachannel-tests PRIVATE MbedTLS::MbedTLS)
+	else()
+		target_compile_definitions(datachannel-tests PRIVATE USE_GNUTLS=0)
+		target_link_libraries(datachannel-tests PRIVATE OpenSSL::SSL)
+	endif()
 
 	# Benchmark
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
