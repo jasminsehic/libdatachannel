@@ -103,6 +103,10 @@ ThreadPoolStats getThreadPoolStats() {
 	auto &pool = ThreadPool::Instance();
 	return {pool.count(), pool.busyWorkerCount(), pool.queuedTaskCount()};
 }
+
+std::future<void> enqueueThreadPoolTaskForTesting(std::function<void()> task) {
+	return ThreadPool::Instance().enqueue(std::move(task));
+}
 #endif
 
 
