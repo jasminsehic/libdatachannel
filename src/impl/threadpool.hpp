@@ -110,6 +110,12 @@ auto ThreadPool::schedule(clock::time_point time, F &&f, Args &&...args) noexcep
 
 	mTasks.push({time, [task = std::move(task)]() { return (*task)(); }});
 	mTasksCondition.notify_one();
+	const auto queuedTasks = mTasks.size();
+	const auto busyWorkers = mBusyWorkers.load();
+	lock.unlock();
+	if (queuedTasks >= 4)
+		PLOG_WARNING << "ThreadPool queue pressure queued=" << queuedTasks << " busy=" << busyWorkers
+		             << " thread=" << std::this_thread::get_id();
 	return result;
 }
 
