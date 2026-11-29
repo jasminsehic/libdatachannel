@@ -69,7 +69,22 @@ string make_fingerprint(X509 *x509, CertificateFingerprint::Algorithm fingerprin
 #endif
 
 using certificate_ptr = shared_ptr<Certificate>;
-using future_certificate_ptr = std::shared_future<certificate_ptr>;
+
+class FutureCertificate {
+public:
+	FutureCertificate() = default;
+	certificate_ptr get() const;
+
+private:
+	struct State;
+	explicit FutureCertificate(shared_ptr<State> state) : mState(std::move(state)) {}
+
+	shared_ptr<State> mState;
+
+	friend FutureCertificate make_certificate(CertificateType type);
+};
+
+using future_certificate_ptr = FutureCertificate;
 
 future_certificate_ptr make_certificate(CertificateType type = CertificateType::Default);
 
