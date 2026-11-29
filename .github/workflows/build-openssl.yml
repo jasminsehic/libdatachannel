@@ -110,6 +110,7 @@ jobs:
           throw "Expected certificate starvation was not reproduced"
         }
         Write-Host "Certificate starvation baseline reproduced"
+        exit 0
 
     - name: test
       run: |
