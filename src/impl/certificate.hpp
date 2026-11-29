@@ -73,6 +73,7 @@ using certificate_ptr = shared_ptr<Certificate>;
 class FutureCertificate {
 public:
 	FutureCertificate() = default;
+	explicit FutureCertificate(certificate_ptr certificate);
 	certificate_ptr get() const;
 
 private:
